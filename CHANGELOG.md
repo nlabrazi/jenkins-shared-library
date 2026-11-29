@@ -1,0 +1,71 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [v0.4.0] - 2026-11-25
+
+### Added
+
+- Skip started and success notifications on renovate/* branches
+
+## [v0.3.3] - 2026-11-23
+
+### Changed
+
+- Remove local sha tag after build/push to prevent VPS disk bloat
+
+## [v0.3.2] - 2026-11-22
+
+### Fixed
+
+- Namespace helper env vars to avoid reserved DOCKER_CONTEXT collision
+
+## [v0.3.1] - 2026-11-22
+
+### Fixed
+
+- Guard optional env vars unset by Jenkins withEnv under set -u
+
+## [v0.3.0] - 2026-11-22
+
+### Added
+
+- Support optional GHCR Docker build & push in standardNodePipeline
+- Add dockerBuildAndPush helper for GHCR publishing
+
+## [v0.2.3] - 2026-11-14
+
+### Changed
+
+- Remove renovate PR notification functionality
+
+## [v0.2.1] - 2026-11-13
+
+### Changed
+
+- Add renovate configuration file
+
+## [v0.2.0] - 2026-11-08
+
+### Added
+
+- Add support for renovate pr notification and improve package published message
+- Support package publication Telegram notifications
+
+## [v0.1.1] - 2026-09-19
+
+### Changed
+
+- Improve telegram notification reliability with error handling
+
+## [v0.1.0] - 2026-09-19
+
+### Added
+
+- Enhance Telegram notification with detailed build information
+- Add telegram notification shared library
