@@ -1,12 +1,12 @@
-<a name="readme-top"></a>
+<a id="readme-top"></a>
 
 <!-- PROJECT SHIELDS -->
 [![Contributors][contributors-shield]][contributors-url]
 [![Forks][forks-shield]][forks-url]
 [![Stargazers][stars-shield]][stars-url]
 [![Issues][issues-shield]][issues-url]
-[![License][license-shield]][license-url]
-[![GitHub][github-shield]][github-url]
+[![MIT License][license-shield]][license-url]
+[![LinkedIn][linkedin-shield]][linkedin-url]
 
 <!-- TABLE OF CONTENTS -->
 <details>
@@ -23,10 +23,13 @@
     <li>
       <a href="#getting-started">Getting Started</a>
       <ul>
+        <li><a href="#prerequisites">Prerequisites</a></li>
+        <li><a href="#installation">Installation</a></li>
         <li><a href="#repository-structure">Repository Structure</a></li>
-        <li><a href="#jenkins-configuration">Jenkins Configuration</a></li>
-        <li><a href="#credentials">Credentials</a></li>
+        <li><a href="#configuration">Jenkins Configuration &amp; Credentials</a></li>
         <li><a href="#usage">Usage</a></li>
+        <li><a href="#pipeline-steps-reference">Pipeline Steps Reference</a></li>
+        <li><a href="#tests">Validation</a></li>
       </ul>
     </li>
     <li>
@@ -40,72 +43,99 @@
 </details>
 
 <!-- ABOUT THE PROJECT -->
-<a name="about-the-project"></a>
-# ⚙️ About The Project
+<a id="about-the-project"></a>
+# 🧠 About The Project — Jenkins Shared Library (nabster-ci)
 
-<a name="description"></a>
+<p align="center">
+  <a href="https://github.com/nlabrazi/jenkins-shared-library">
+    <img src="docs/banner.jpg" alt="Jenkins Shared Library (nabster-ci) Banner" width="100%" />
+  </a>
+</p>
+
+<a id="description"></a>
 ### ℹ️ Description
 
-Jenkins Shared Library (`nabster-ci`) is a reusable Jenkins Pipeline library used to centralize common CI/CD logic across multiple repositories.
+Jenkins Shared Library (`nabster-ci`) is a reusable Jenkins Pipeline library used to centralize common CI/CD logic across multiple `nlabrazi` repositories.
 
-The goal is to keep individual `Jenkinsfile` files small and focused on project-specific build steps while shared concerns such as Telegram notifications, GitHub Packages authentication, Docker BuildKit secret injection, and standard Node/Nuxt pipelines live in one versioned repository.
+The goal is to keep individual `Jenkinsfile` files concise and focused on project-specific steps while shared concerns — Telegram build & release notifications, ephemeral GitHub Packages authentication, BuildKit secret injection, GHCR image publishing, and standardized Node/Nuxt pipelines — live in one versioned library.
 
-- ♻️ Reusable Jenkins Pipeline helpers shared across multiple repositories.
-- 📦 Versioned independently from application repositories.
-- 🔐 Ephemeral `.npmrc` generation for `@nlabrazi` GitHub Packages without leaking credentials.
-- 🐳 Docker BuildKit helpers (`dockerBuildWithPackages` & `dockerBuildAndPush`) injecting GitHub Packages authentication secrets cleanly and publishing versioned images to **GHCR (`ghcr.io`)**.
-- 📬 Telegram notifications (`notifyTelegram`) for build status and package releases.
-- 🧩 Complete declarative Node/Nuxt pipeline (`standardNodePipeline`) with optional GHCR image publishing for standardized projects.
+- ♻️ Reusable global Jenkins Pipeline steps stored under `vars/` and versioned independently from application repositories.
+- 🧩 Complete declarative Node/Nuxt pipeline ([`standardNodePipeline`](vars/standardNodePipeline.groovy)) supporting check, typecheck, unit tests, build, E2E, and optional GHCR image publishing.
+- 🐳 Docker BuildKit helpers ([`dockerBuildAndPush`](vars/dockerBuildAndPush.groovy) & [`dockerBuildWithPackages`](vars/dockerBuildWithPackages.groovy)) injecting ephemeral `.npmrc` secrets cleanly, publishing OCI-labeled images to **GHCR (`ghcr.io`)**, using isolated `DOCKER_CONFIG`, and cleaning up local SHA tags after build/push to prevent VPS disk bloat.
+- 🔐 Ephemeral `npm ci` helper ([`npmCi`](vars/npmCi.groovy)) configuring `@nlabrazi` GitHub Packages authentication with `umask 077` without leaking tokens.
+- 📬 Resilient Telegram notifications ([`notifyTelegram`](vars/notifyTelegram.groovy)) for build start/success/failure and package releases — automatically suppressing noisy `started` and `success` notifications on `renovate/*` branches while still alerting on failures.
 
 ---
 
-<a name="planned-features"></a>
+<a id="planned-features"></a>
 ## 🚀 Planned Features
 
 - 🔄 Add shared helpers for deployment workflows.
-- 📊 Integrate deployment status with Sentinel.
-- 🔔 Add notification rules such as `fixed` and deployment-only events.
+- 📊 Integrate deployment status reporting with Sentinel.
+- 🔔 Add notification rules such as `fixed` (recovery after failure) and deployment-only events.
+- 🛡️ Evaluate optional non-blocking Trivy/Semgrep security reporting stages.
 
 ---
 
-<a name="built-with"></a>
+<a id="built-with"></a>
 ### 🏗️ Built With
 
 * [![Jenkins][Jenkins.io]][Jenkins-url]
 * [![Groovy][Groovy.io]][Groovy-url]
 * [![Docker][Docker.io]][Docker-url]
 * [![Telegram][Telegram.io]][Telegram-url]
-* [![GitHub][GitHub.io]][GitHubRepo-url]
+* [![GitHub Packages][GitHubPackages.io]][GitHubPackages-url]
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- GETTING STARTED -->
-<a name="getting-started"></a>
+<a id="getting-started"></a>
 # ✅ Getting Started
 
-This repository is not a standalone application. Jenkins loads it as a **Global Shared Library** and exposes the scripts stored in `vars/` to Pipeline projects.
+This repository is not a standalone application. Jenkins loads it as a **Global Trusted Pipeline Library** and exposes every `.groovy` file in `vars/` as a global Pipeline step.
 
-<a name="repository-structure"></a>
+<a id="prerequisites"></a>
+### 📋 Prerequisites
+
+- **Jenkins** with the Pipeline and Docker Pipeline plugins installed
+- Docker daemon with **BuildKit** support (`DOCKER_BUILDKIT=1`) for Docker build/push steps
+- `curl` available on the Jenkins agent for Telegram notifications
+
+<a id="installation"></a>
+### 💻 Installation
+
+```bash
+# Clone locally to inspect or develop shared Pipeline steps
+git clone https://github.com/nlabrazi/jenkins-shared-library.git
+cd jenkins-shared-library
+```
+
+To register the library in Jenkins, follow the [Jenkins Configuration & Credentials](#configuration) section below.
+
+<a id="repository-structure"></a>
 ### 📁 Repository Structure
 
 ```text
 jenkins-shared-library/
+├── docs/
+│   └── banner.jpg
 ├── vars/
 │   ├── dockerBuildAndPush.groovy
 │   ├── dockerBuildWithPackages.groovy
 │   ├── notifyTelegram.groovy
 │   ├── npmCi.groovy
 │   └── standardNodePipeline.groovy
-├── renovate.json
-└── README.md
+├── .env.example
+├── CHANGELOG.md
+├── LICENSE
+├── README.md
+└── renovate.json
 ```
 
-Jenkins automatically exposes files inside `vars/` as global Pipeline steps.
+<a id="configuration"></a>
+### 🧩 Jenkins Configuration & Credentials
 
----
-
-<a name="jenkins-configuration"></a>
-### ⚙️ Jenkins Configuration
+#### Registering the Shared Library
 
 In Jenkins:
 
@@ -115,7 +145,7 @@ Manage Jenkins
 → Global Trusted Pipeline Libraries
 ```
 
-Add a library with settings similar to:
+Configure the library:
 
 ```text
 Name: nabster-ci
@@ -125,31 +155,26 @@ SCM: Git
 Repository URL: https://github.com/nlabrazi/jenkins-shared-library.git
 ```
 
-A Pipeline can then load the library with:
+Any `Jenkinsfile` can then load the library with:
 
 ```groovy
 @Library('nabster-ci') _
 ```
 
----
+#### Required Jenkins Credentials
 
-<a name="credentials"></a>
-### 🔐 Credentials
+Secrets are stored in Jenkins Credentials and must never be committed to Git (see [`.env.example`](.env.example) for local reference only):
 
-Secrets are stored in Jenkins Credentials and must never be committed to this repository:
+- `telegram-bot-token` (*Secret text*) — Telegram Bot API token
+- `telegram-chat-id` (*Secret text*) — Target Telegram chat ID
+- `github-packages-publish` (*Secret text*) — GitHub token with `read:packages` & `write:packages` for `@nlabrazi` npm packages and `ghcr.io` container images
 
-- `telegram-bot-token` (Secret text) — Telegram Bot API token
-- `telegram-chat-id` (Secret text) — Target Telegram chat ID
-- `github-packages-publish` (Secret text) — GitHub token with `read:packages` & `write:packages` for `@nlabrazi` npm packages and `ghcr.io` container images
-
----
-
-<a name="usage"></a>
+<a id="usage"></a>
 ### ▶️ Usage
 
 #### 1. Full Standard Node/Nuxt Pipeline (`standardNodePipeline`)
 
-For standardized Node/Nuxt repositories following the `check`, `typecheck`, `test`, `build`, `test:e2e` script contract:
+For standardized Node/Nuxt repositories following the `check`, `typecheck`, `test`, `build`, and `test:e2e` npm script contract:
 
 ```groovy
 @Library('nabster-ci') _
@@ -166,11 +191,11 @@ standardNodePipeline(
 
 When `dockerImage` is set:
 - On pull requests and `staging`, Jenkins builds the Docker image with BuildKit (`id=npmrc`) to validate the `Dockerfile` without pushing.
-- On `master` (configurable via `dockerPushBranches`), Jenkins pushes `ghcr.io/nlabrazi/<dockerImage>:sha-<shortSha>` and `:latest` with OCI `org.opencontainers.image.*` labels using an isolated ephemeral `DOCKER_CONFIG`.
+- On `master` (configurable via `dockerPushBranches`), Jenkins pushes `ghcr.io/nlabrazi/<dockerImage>:sha-<shortSha>` and `:latest` with OCI `org.opencontainers.image.*` labels using an isolated ephemeral `DOCKER_CONFIG`, then deletes the local `:sha-<shortSha>` tag to keep disk usage clean while preserving BuildKit cache.
 
 #### 2. Standalone GHCR Build & Push (`dockerBuildAndPush`)
 
-For custom declarative pipelines (such as multi-container repos or custom E2E pipelines):
+For custom declarative pipelines (multi-container repositories, Python services, or custom E2E stages):
 
 ```groovy
 stage('Docker build & push') {
@@ -183,17 +208,13 @@ stage('Docker build & push') {
 }
 ```
 
-Key options: `imageName` (required), `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `owner` (`nlabrazi`), `registry` (`ghcr.io`), `repoName`, `useGithubPackages` (`true`), `pushBranches` (`['master']`), `tagLatest` (`true`), `cleanupLocalShaTag` (`true`), `tags` (`[]`), `buildArgs` (`[:]`), `credentialsId` / `ghcrCredentialsId` (`github-packages-publish`).
-
-With GHCR publishing enabled, VPS deployments require zero `.npmrc` or local builds:
+With GHCR publishing enabled, VPS deployments require zero `.npmrc` or on-host builds:
 
 ```bash
 docker compose pull && docker compose up -d --remove-orphans
 ```
 
-#### 3. Granular Helpers inside a Custom Declarative Pipeline
-
-For repositories requiring custom stages (e.g. Python + Node, Electron, or custom Docker builds):
+#### 3. Granular Helpers in a Custom Declarative Pipeline
 
 ```groovy
 @Library('nabster-ci') _
@@ -247,31 +268,62 @@ pipeline {
 }
 ```
 
+<a id="pipeline-steps-reference"></a>
+### 📚 Pipeline Steps Reference
+
+| Step | Source | Key Parameters & Behavior |
+|---|---|---|
+| `standardNodePipeline` | [`vars/standardNodePipeline.groovy`](vars/standardNodePipeline.groovy) | `image` (`node:26`), `dockerArgs`, `workingDir` (`.`), `useGithubPackages` (`true`), `check` (`true`), `typecheck` (`false`), `unitTests` (`true`), `build` (`true`), `e2e` (`false`), `dockerImage`, `dockerTarget`, `dockerDockerfile`, `dockerContext`, `dockerPushBranches` (`['master']`), `dockerUseGithubPackages`, `dockerTagLatest` (`true`), `dockerOwner` (`nlabrazi`), `dockerRegistry` (`ghcr.io`), `dockerRepoName`. |
+| `dockerBuildAndPush` | [`vars/dockerBuildAndPush.groovy`](vars/dockerBuildAndPush.groovy) | `imageName` *(required)*, `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `owner` (`nlabrazi`), `registry` (`ghcr.io`), `repoName`, `useGithubPackages` (`true`), `pushBranches` (`['master']`), `push` *(override)*, `tagLatest` (`true`), `cleanupLocalShaTag` (`true`), `tags` (`[]`), `buildArgs` (`[:]`), `secretId` (`npmrc`), `credentialsId` / `ghcrCredentialsId` (`github-packages-publish`). Namespaces helper env vars under `NABSTER_DOCKER_*` to prevent collisions with Docker's reserved `DOCKER_CONTEXT` variable and guards optional vars under `set -u`. |
+| `dockerBuildWithPackages` | [`vars/dockerBuildWithPackages.groovy`](vars/dockerBuildWithPackages.groovy) | `image` *(required)*, `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `secretId` (`npmrc`), `credentialsId` (`github-packages-publish`), `scope` (`@nlabrazi`), `registryHost` (`npm.pkg.github.com`). Builds locally with BuildKit and ephemeral `umask 077` `.npmrc` secret mount. |
+| `npmCi` | [`vars/npmCi.groovy`](vars/npmCi.groovy) | `workingDir` (`.`), `useGithubPackages` (`true`), `credentialsId` (`github-packages-publish`), `scope` (`@nlabrazi`), `registryHost` (`npm.pkg.github.com`). Runs `npm ci` with an ephemeral `NPM_CONFIG_USERCONFIG` file deleted automatically on exit. |
+| `notifyTelegram` | [`vars/notifyTelegram.groovy`](vars/notifyTelegram.groovy) | `notifyTelegram(status, details = [:])`. Supports `'started'`, `'success'`, `'failed'`, `'package_published'` (`packageName`, `version`), and `'renovate_pr'` (`prNumber`, `prUrl`). Automatically skips `'started'` and `'success'` on `renovate/*` branches while preserving `'failed'` alerts; fails soft on network errors so CI never breaks because of Telegram. |
+
+<a id="tests"></a>
+### 🧪 Validation
+
+Shared library changes can be validated directly on a Jenkins test branch by pinning the library version in a consuming `Jenkinsfile`:
+
+```groovy
+@Library('nabster-ci@staging') _
+```
+
+Before promoting changes from `staging` to `master`, verify Groovy syntax, shell quoting (`set -euo pipefail`), and compatibility with consuming pipelines.
+
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- CONTRIBUTING -->
-<a name="contributing"></a>
+<a id="contributing"></a>
 # 🙌 Contributing
 
-Changes to this repository can affect every Jenkins Pipeline using the shared library, so modifications should remain small, reusable, and backward-compatible whenever possible.
+Changes to this repository can affect every Jenkins Pipeline loading `nabster-ci`, so keep modifications small, well-documented, and backward-compatible whenever possible.
+
+1. Fork the repository
+2. Create a feature branch (`git checkout -b feat/my-feature`)
+3. Commit using [Conventional Commits](https://www.conventionalcommits.org/) (`git commit -m "feat: add my feature"`)
+4. Validate pipeline steps on a test branch (`@Library('nabster-ci@<branch>') _`)
+5. Push your branch (`git push origin feat/my-feature`)
+6. Open a Pull Request
+
+See [`CHANGELOG.md`](CHANGELOG.md) for release history.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- LICENSE -->
-<a name="license"></a>
+<a id="license"></a>
 ### 📄 License
 
-This repository currently does not include an explicit license file.
+Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for full terms.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
 <!-- CONTACT -->
-<a name="contact"></a>
+<a id="contact"></a>
 ### 📬 Contact
 
-- 👤 [GitHub Profile][github-url]
+- 💼 [LinkedIn][linkedin-url]
 - 📨 [Open an issue][issues-url]
-- 📁 [Project Repository][project-url]
+- 🌐 [Portfolio](https://www.nabster.dev/)
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -284,11 +336,10 @@ This repository currently does not include an explicit license file.
 [stars-url]: https://github.com/nlabrazi/jenkins-shared-library/stargazers
 [issues-shield]: https://img.shields.io/github/issues/nlabrazi/jenkins-shared-library.svg?style=for-the-badge
 [issues-url]: https://github.com/nlabrazi/jenkins-shared-library/issues
-[license-shield]: https://img.shields.io/badge/license-not%20specified-lightgrey.svg?style=for-the-badge
-[license-url]: #license
-[github-shield]: https://img.shields.io/badge/GitHub-nlabrazi-181717.svg?style=for-the-badge&logo=github&logoColor=white
-[github-url]: https://github.com/nlabrazi
-[project-url]: https://github.com/nlabrazi/jenkins-shared-library
+[license-shield]: https://img.shields.io/badge/license-MIT-green?style=for-the-badge
+[license-url]: LICENSE
+[linkedin-shield]: https://img.shields.io/badge/-LinkedIn-black.svg?style=for-the-badge&logo=linkedin&colorB=555
+[linkedin-url]: https://www.linkedin.com/in/nabil-labrazi/
 [Jenkins.io]: https://img.shields.io/badge/Jenkins-D24939?style=for-the-badge&logo=jenkins&logoColor=white
 [Jenkins-url]: https://www.jenkins.io/
 [Groovy.io]: https://img.shields.io/badge/Apache%20Groovy-4298B8?style=for-the-badge&logo=apachegroovy&logoColor=white
@@ -297,5 +348,5 @@ This repository currently does not include an explicit license file.
 [Docker-url]: https://www.docker.com/
 [Telegram.io]: https://img.shields.io/badge/Telegram-26A5E4?style=for-the-badge&logo=telegram&logoColor=white
 [Telegram-url]: https://core.telegram.org/bots/api
-[GitHub.io]: https://img.shields.io/badge/GitHub-181717?style=for-the-badge&logo=github&logoColor=white
-[GitHubRepo-url]: https://github.com/nlabrazi/jenkins-shared-library
+[GitHubPackages.io]: https://img.shields.io/badge/GHCR_%26_GitHub_Packages-181717?style=for-the-badge&logo=github&logoColor=white
+[GitHubPackages-url]: https://docs.github.com/en/packages
