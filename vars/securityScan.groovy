@@ -16,6 +16,7 @@ def call(Map config = [:]) {
   def failOnFindings = config.containsKey('failOnFindings') ? (config.failOnFindings as boolean) : false
   def failOnSecrets = config.containsKey('failOnSecrets') ? (config.failOnSecrets as boolean) : false
   def archiveReports = config.containsKey('archiveReports') ? (config.archiveReports as boolean) : true
+  def cleanupReportDir = config.containsKey('cleanupReportDir') ? (config.cleanupReportDir as boolean) : true
   def scannerTimeoutMinutes = config.containsKey('scannerTimeoutMinutes')
     ? (config.scannerTimeoutMinutes as int)
     : 10
@@ -124,27 +125,6 @@ def call(Map config = [:]) {
     ]
   }
 
-  withEnv(["NABSTER_SEC_REPORT_DIR=${reportDir}"]) {
-    sh '''#!/usr/bin/env bash
-      set -euo pipefail
-      rm -rf "$NABSTER_SEC_REPORT_DIR"
-      mkdir -p "$NABSTER_SEC_REPORT_DIR"
-    '''
-  }
-
-  def effectiveTrivyCacheDir = trivyCacheDir
-  if (!effectiveTrivyCacheDir && env.JENKINS_HOME) {
-    effectiveTrivyCacheDir = "${env.JENKINS_HOME}/caches/trivy"
-  }
-  if (effectiveTrivyCacheDir) {
-    withEnv(["NABSTER_SEC_TRIVY_CACHE=${effectiveTrivyCacheDir}"]) {
-      sh '''#!/usr/bin/env bash
-        set -euo pipefail
-        mkdir -p "$NABSTER_SEC_TRIVY_CACHE" 2>/dev/null || true
-      '''
-    }
-  }
-
   def scannerStatuses = [
     gitleaks: runGitleaks ? 'pending' : 'skipped',
     trivyFs: runTrivyFs ? 'pending' : 'skipped',
@@ -159,98 +139,136 @@ def call(Map config = [:]) {
     semgrep: "${reportDir}/semgrep.json",
   ]
 
-  if (runGitleaks) {
-    scannerStatuses.gitleaks = runGitleaksScan(
-      dockerImage: gitleaksDockerImage,
-      workingDir: workingDir,
-      reportPath: reportFiles.gitleaks,
-      configPath: gitleaksConfig,
-      timeoutMinutes: scannerTimeoutMinutes,
-    )
-  }
-
-  if (runTrivyFs) {
-    scannerStatuses.trivyFs = runTrivyFsScan(
-      dockerImage: trivyDockerImage,
-      workingDir: workingDir,
-      reportPath: reportFiles.trivyFs,
-      scanners: trivyFsScanners,
-      severity: trivySeverity,
-      skipDirs: trivySkipDirs,
-      ignoreUnfixed: trivyIgnoreUnfixed,
-      cacheDir: effectiveTrivyCacheDir,
-      timeoutMinutes: scannerTimeoutMinutes,
-    )
-  }
-
-  if (trivyTargetImage) {
-    scannerStatuses.trivyImage = runTrivyImageScan(
-      dockerImage: trivyDockerImage,
-      targetImage: trivyTargetImage,
-      reportPath: reportFiles.trivyImage,
-      scanners: trivyImageScanners,
-      severity: trivySeverity,
-      ignoreUnfixed: trivyIgnoreUnfixed,
-      cacheDir: effectiveTrivyCacheDir,
-      dockerSocketGid: dockerSocketGid,
-      timeoutMinutes: scannerTimeoutMinutes,
-    )
-  }
-
-  if (runSemgrep && !semgrepConfigs.isEmpty()) {
-    scannerStatuses.semgrep = runSemgrepScan(
-      dockerImage: semgrepDockerImage,
-      workingDir: workingDir,
-      reportPath: reportFiles.semgrep,
-      configs: semgrepConfigs,
-      excludes: semgrepExcludes,
-      memoryLimit: semgrepMemoryLimit,
-      timeoutMinutes: scannerTimeoutMinutes,
-    )
-  }
-
-  def rawReports = [
-    gitleaks: readReportIfAvailable(scannerStatuses.gitleaks, reportFiles.gitleaks),
-    trivyFs: readReportIfAvailable(scannerStatuses.trivyFs, reportFiles.trivyFs),
-    trivyImage: readReportIfAvailable(scannerStatuses.trivyImage, reportFiles.trivyImage),
-    semgrep: readReportIfAvailable(scannerStatuses.semgrep, reportFiles.semgrep),
-  ]
-
-  def repo = (env.JOB_NAME?.tokenize('/')?.first() ?: env.JOB_NAME ?: 'unknown').toString().trim()
-  def commit = env.GIT_COMMIT
-    ? env.GIT_COMMIT.toString().take(7)
-    : sh(script: 'git rev-parse --short HEAD 2>/dev/null || echo unknown', returnStdout: true).trim()
-  def generatedAt = sh(script: 'date -u +%Y-%m-%dT%H:%M:%SZ', returnStdout: true).trim()
-  def buildUrl = (env.BUILD_URL ?: '').toString().trim()
-
-  def summary = buildSecuritySummary(
-    repo,
-    branch,
-    commit,
-    generatedAt,
-    buildUrl,
-    scannerStatuses,
-    rawReports,
-  )
-
   def summaryPath = "${reportDir}/security-summary.json"
-  writeFile(
-    file: summaryPath,
-    text: serializeSummaryJson(summary),
-    encoding: 'UTF-8',
-  )
+  def summary = null
 
-  echo formatSummaryTable(summary, summaryPath, failOnFindings, failOnSecrets)
+  try {
+    withEnv(["NABSTER_SEC_REPORT_DIR=${reportDir}"]) {
+      sh '''#!/usr/bin/env bash
+        set -euo pipefail
+        rm -rf "$NABSTER_SEC_REPORT_DIR"
+        mkdir -p "$NABSTER_SEC_REPORT_DIR"
+      '''
+    }
 
-  if (archiveReports) {
-    try {
-      archiveArtifacts(
-        artifacts: "${reportDir}/*.json",
-        allowEmptyArchive: true,
-        fingerprint: false,
+    def effectiveTrivyCacheDir = trivyCacheDir
+    if (!effectiveTrivyCacheDir && env.JENKINS_HOME) {
+      effectiveTrivyCacheDir = "${env.JENKINS_HOME}/caches/trivy"
+    }
+    if (effectiveTrivyCacheDir) {
+      withEnv(["NABSTER_SEC_TRIVY_CACHE=${effectiveTrivyCacheDir}"]) {
+        sh '''#!/usr/bin/env bash
+          set -euo pipefail
+          mkdir -p "$NABSTER_SEC_TRIVY_CACHE" 2>/dev/null || true
+        '''
+      }
+    }
+
+    if (runGitleaks) {
+      scannerStatuses.gitleaks = runGitleaksScan(
+        dockerImage: gitleaksDockerImage,
+        workingDir: workingDir,
+        reportPath: reportFiles.gitleaks,
+        configPath: gitleaksConfig,
+        timeoutMinutes: scannerTimeoutMinutes,
       )
-    } catch (Exception err) {
-      echo "⚠️ Failed to archive security reports (fail-soft): ${err.message}"
+    }
+
+    if (runTrivyFs) {
+      scannerStatuses.trivyFs = runTrivyFsScan(
+        dockerImage: trivyDockerImage,
+        workingDir: workingDir,
+        reportPath: reportFiles.trivyFs,
+        scanners: trivyFsScanners,
+        severity: trivySeverity,
+        skipDirs: trivySkipDirs,
+        ignoreUnfixed: trivyIgnoreUnfixed,
+        cacheDir: effectiveTrivyCacheDir,
+        timeoutMinutes: scannerTimeoutMinutes,
+      )
+    }
+
+    if (trivyTargetImage) {
+      scannerStatuses.trivyImage = runTrivyImageScan(
+        dockerImage: trivyDockerImage,
+        targetImage: trivyTargetImage,
+        reportPath: reportFiles.trivyImage,
+        scanners: trivyImageScanners,
+        severity: trivySeverity,
+        ignoreUnfixed: trivyIgnoreUnfixed,
+        cacheDir: effectiveTrivyCacheDir,
+        dockerSocketGid: dockerSocketGid,
+        timeoutMinutes: scannerTimeoutMinutes,
+      )
+    }
+
+    if (runSemgrep && !semgrepConfigs.isEmpty()) {
+      scannerStatuses.semgrep = runSemgrepScan(
+        dockerImage: semgrepDockerImage,
+        workingDir: workingDir,
+        reportPath: reportFiles.semgrep,
+        configs: semgrepConfigs,
+        excludes: semgrepExcludes,
+        memoryLimit: semgrepMemoryLimit,
+        timeoutMinutes: scannerTimeoutMinutes,
+      )
+    }
+
+    def rawReports = [
+      gitleaks: readReportIfAvailable(scannerStatuses.gitleaks, reportFiles.gitleaks),
+      trivyFs: readReportIfAvailable(scannerStatuses.trivyFs, reportFiles.trivyFs),
+      trivyImage: readReportIfAvailable(scannerStatuses.trivyImage, reportFiles.trivyImage),
+      semgrep: readReportIfAvailable(scannerStatuses.semgrep, reportFiles.semgrep),
+    ]
+
+    def repo = (env.JOB_NAME?.tokenize('/')?.first() ?: env.JOB_NAME ?: 'unknown').toString().trim()
+    def commit = env.GIT_COMMIT
+      ? env.GIT_COMMIT.toString().take(7)
+      : sh(script: 'git rev-parse --short HEAD 2>/dev/null || echo unknown', returnStdout: true).trim()
+    def generatedAt = sh(script: 'date -u +%Y-%m-%dT%H:%M:%SZ', returnStdout: true).trim()
+    def buildUrl = (env.BUILD_URL ?: '').toString().trim()
+
+    summary = buildSecuritySummary(
+      repo,
+      branch,
+      commit,
+      generatedAt,
+      buildUrl,
+      scannerStatuses,
+      rawReports,
+    )
+
+    writeFile(
+      file: summaryPath,
+      text: serializeSummaryJson(summary),
+      encoding: 'UTF-8',
+    )
+
+    echo formatSummaryTable(summary, summaryPath, failOnFindings, failOnSecrets)
+
+    if (archiveReports) {
+      try {
+        archiveArtifacts(
+          artifacts: "${reportDir}/*.json",
+          allowEmptyArchive: true,
+          fingerprint: false,
+        )
+      } catch (Exception err) {
+        echo "⚠️ Failed to archive security reports (fail-soft): ${err.message}"
+      }
+    }
+  } finally {
+    if (cleanupReportDir) {
+      try {
+        withEnv(["NABSTER_SEC_REPORT_DIR=${reportDir}"]) {
+          sh '''#!/usr/bin/env bash
+            set -euo pipefail
+            rm -rf "$NABSTER_SEC_REPORT_DIR"
+          '''
+        }
+      } catch (Exception err) {
+        echo "⚠️ Failed to clean up ${reportDir} (fail-soft): ${err.message}"
+      }
     }
   }
 

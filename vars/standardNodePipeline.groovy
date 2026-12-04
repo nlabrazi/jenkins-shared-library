@@ -34,6 +34,13 @@ def call(Map config = [:]) {
     securityScanConfig.putAll(config.securityScanConfig)
   }
 
+  def securityReportDir = (securityScanConfig.reportDir ?: '.security-reports').toString().trim().replaceAll('/+$', '')
+  if (runSecurityScan) {
+    if (!securityReportDir || securityReportDir.startsWith('/') || securityReportDir.contains('..') || !(securityReportDir ==~ /^[a-zA-Z0-9._\/-]+$/)) {
+      error "standardNodePipeline received an unsafe securityScanConfig.reportDir: '${securityReportDir}'."
+    }
+  }
+
   def builtDockerShaTag = ''
 
   pipeline {
@@ -48,6 +55,16 @@ def call(Map config = [:]) {
       stage('Notify start') {
         steps {
           notifyTelegram('started')
+          script {
+            if (runSecurityScan) {
+              withEnv(["NABSTER_SEC_REPORT_DIR=${securityReportDir}"]) {
+                sh '''#!/usr/bin/env bash
+                  set -euo pipefail
+                  rm -rf "$NABSTER_SEC_REPORT_DIR"
+                '''
+              }
+            }
+          }
         }
       }
 
