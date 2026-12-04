@@ -1,6 +1,11 @@
+import com.cloudbees.groovy.cps.NonCPS
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurperClassic
+import java.security.MessageDigest
+
 def call(Map config = [:]) {
-  def workingDir = (config.workingDir ?: '.').toString().trim()
-  def reportDir = (config.reportDir ?: '.security-reports').toString().trim()
+  def workingDir = ((config.workingDir ?: '.').toString().trim().replaceAll('/+$', '')) ?: '.'
+  def reportDir = (config.reportDir ?: '.security-reports').toString().trim().replaceAll('/+$', '')
 
   def runGitleaks = config.containsKey('gitleaks') ? (config.gitleaks as boolean) : true
   def runTrivyFs = config.containsKey('trivy') ? (config.trivy as boolean) : true
@@ -10,6 +15,7 @@ def call(Map config = [:]) {
   def skipOnRenovate = config.containsKey('skipOnRenovate') ? (config.skipOnRenovate as boolean) : true
   def failOnFindings = config.containsKey('failOnFindings') ? (config.failOnFindings as boolean) : false
   def failOnSecrets = config.containsKey('failOnSecrets') ? (config.failOnSecrets as boolean) : false
+  def archiveReports = config.containsKey('archiveReports') ? (config.archiveReports as boolean) : true
   def scannerTimeoutMinutes = config.containsKey('scannerTimeoutMinutes')
     ? (config.scannerTimeoutMinutes as int)
     : 10
@@ -112,6 +118,8 @@ def call(Map config = [:]) {
       skipped: true,
       branch: branch,
       reportDir: reportDir,
+      summaryFile: "${reportDir}/security-summary.json",
+      counts: [total: 0, critical: 0, high: 0, medium: 0, low: 0, secrets: 0, cve: 0, misconfig: 0, sast: 0],
       scanners: [:],
     ]
   }
@@ -201,18 +209,80 @@ def call(Map config = [:]) {
     )
   }
 
+  def rawReports = [
+    gitleaks: readReportIfAvailable(scannerStatuses.gitleaks, reportFiles.gitleaks),
+    trivyFs: readReportIfAvailable(scannerStatuses.trivyFs, reportFiles.trivyFs),
+    trivyImage: readReportIfAvailable(scannerStatuses.trivyImage, reportFiles.trivyImage),
+    semgrep: readReportIfAvailable(scannerStatuses.semgrep, reportFiles.semgrep),
+  ]
+
+  def repo = (env.JOB_NAME?.tokenize('/')?.first() ?: env.JOB_NAME ?: 'unknown').toString().trim()
+  def commit = env.GIT_COMMIT
+    ? env.GIT_COMMIT.toString().take(7)
+    : sh(script: 'git rev-parse --short HEAD 2>/dev/null || echo unknown', returnStdout: true).trim()
+  def generatedAt = sh(script: 'date -u +%Y-%m-%dT%H:%M:%SZ', returnStdout: true).trim()
+  def buildUrl = (env.BUILD_URL ?: '').toString().trim()
+
+  def summary = buildSecuritySummary(
+    repo,
+    branch,
+    commit,
+    generatedAt,
+    buildUrl,
+    scannerStatuses,
+    rawReports,
+  )
+
+  def summaryPath = "${reportDir}/security-summary.json"
+  writeFile(
+    file: summaryPath,
+    text: serializeSummaryJson(summary),
+    encoding: 'UTF-8',
+  )
+
+  echo formatSummaryTable(summary, summaryPath, failOnFindings, failOnSecrets)
+
+  if (archiveReports) {
+    try {
+      archiveArtifacts(
+        artifacts: "${reportDir}/*.json",
+        allowEmptyArchive: true,
+        fingerprint: false,
+      )
+    } catch (Exception err) {
+      echo "⚠️ Failed to archive security reports (fail-soft): ${err.message}"
+    }
+  }
+
+  if (failOnSecrets && summary.counts.secrets > 0) {
+    error "Security scan failed: ${summary.counts.secrets} secret finding(s) detected (failOnSecrets=true). Inspect ${summaryPath}."
+  }
+  if (failOnFindings && summary.counts.total > 0) {
+    error "Security scan failed: ${summary.counts.total} finding(s) detected (failOnFindings=true). Inspect ${summaryPath}."
+  }
+
   return [
     skipped: false,
     branch: branch,
     reportDir: reportDir,
+    summaryFile: summaryPath,
     reportFiles: reportFiles,
-    scanners: scannerStatuses,
-    failOnFindings: failOnFindings,
-    failOnSecrets: failOnSecrets,
+    counts: summary.counts,
+    scanners: summary.scanners,
   ]
 }
 
-private List<String> normalizeStringList(def raw) {
+String readReportIfAvailable(String status, String reportPath) {
+  if (!(status in ['ok', 'findings'])) {
+    return ''
+  }
+  if (!fileExists(reportPath)) {
+    return ''
+  }
+  return readFile(file: reportPath, encoding: 'UTF-8')
+}
+
+List<String> normalizeStringList(def raw) {
   def result = []
   if (raw instanceof List) {
     for (def item in raw) {
@@ -230,7 +300,7 @@ private List<String> normalizeStringList(def raw) {
   return result
 }
 
-private void validateRelativePath(String name, String value, boolean allowDot) {
+void validateRelativePath(String name, String value, boolean allowDot) {
   if (!value) {
     error "securityScan received an empty ${name}."
   }
@@ -245,13 +315,13 @@ private void validateRelativePath(String name, String value, boolean allowDot) {
   }
 }
 
-private void validateDockerRef(String name, String value) {
+void validateDockerRef(String name, String value) {
   if (!value || !(value ==~ /^[a-zA-Z0-9][a-zA-Z0-9._\/:@-]*$/)) {
     error "securityScan received an invalid ${name}: '${value}'."
   }
 }
 
-private String runGitleaksScan(Map opts) {
+String runGitleaksScan(Map opts) {
   try {
     echo "🔐 Running Gitleaks (${opts.dockerImage})..."
     def exitCode = 1
@@ -353,7 +423,7 @@ EOF
   }
 }
 
-private String runTrivyFsScan(Map opts) {
+String runTrivyFsScan(Map opts) {
   try {
     echo "📦 Running Trivy filesystem scan (${opts.dockerImage}, scanners=${opts.scanners}, severity=${opts.severity})..."
     def exitCode = 1
@@ -426,7 +496,7 @@ private String runTrivyFsScan(Map opts) {
   }
 }
 
-private String runTrivyImageScan(Map opts) {
+String runTrivyImageScan(Map opts) {
   try {
     echo "🐳 Running Trivy image scan on ${opts.targetImage} (${opts.dockerImage}, scanners=${opts.scanners}, severity=${opts.severity})..."
     def sockGid = opts.dockerSocketGid
@@ -496,7 +566,7 @@ private String runTrivyImageScan(Map opts) {
   }
 }
 
-private String runSemgrepScan(Map opts) {
+String runSemgrepScan(Map opts) {
   try {
     echo "🔎 Running Semgrep (${opts.dockerImage}, configs=${opts.configs.join(', ')})..."
     def dockerArgs = '--entrypoint="" -e HOME=/tmp -e SEMGREP_SETTINGS_FILE=/tmp/.semgrep/settings.yml'
@@ -561,4 +631,431 @@ private String runSemgrepScan(Map opts) {
     echo "⚠️ Semgrep scan failed (fail-soft): ${err.message}"
     return 'error'
   }
+}
+
+@NonCPS
+Map buildSecuritySummary(
+  String repo,
+  String branch,
+  String commit,
+  String generatedAt,
+  String buildUrl,
+  Map scannerStatuses,
+  Map rawReports
+) {
+  def allFindings = []
+  def scannerSummaries = [:]
+
+  def specs = [
+    [key: 'gitleaks', source: 'gitleaks', parser: 'gitleaks'],
+    [key: 'trivyFs', source: 'trivy-fs', parser: 'trivy'],
+    [key: 'trivyImage', source: 'trivy-image', parser: 'trivy'],
+    [key: 'semgrep', source: 'semgrep', parser: 'semgrep'],
+  ]
+
+  for (def spec in specs) {
+    def key = spec.key
+    def status = (scannerStatuses[key] ?: 'skipped').toString()
+    def rawText = (rawReports[key] ?: '').toString().trim()
+    def parsedFindings = []
+
+    if (status in ['ok', 'findings']) {
+      try {
+        if (rawText) {
+          if (spec.parser == 'gitleaks') {
+            parsedFindings = parseGitleaksFindings(repo, rawText)
+          } else if (spec.parser == 'trivy') {
+            parsedFindings = parseTrivyFindings(repo, spec.source, rawText)
+          } else if (spec.parser == 'semgrep') {
+            parsedFindings = parseSemgrepFindings(repo, rawText)
+          }
+        }
+        status = parsedFindings.isEmpty() ? 'ok' : 'findings'
+      } catch (Exception ignored) {
+        status = 'error'
+        parsedFindings = []
+      }
+    }
+
+    allFindings.addAll(parsedFindings)
+    scannerSummaries[key] = buildScannerEntry(status, parsedFindings)
+  }
+
+  def severityRank = [CRITICAL: 0, HIGH: 1, MEDIUM: 2, LOW: 3]
+  allFindings.sort { a, b ->
+    def ra = severityRank.containsKey(a.severity) ? severityRank[a.severity] : 9
+    def rb = severityRank.containsKey(b.severity) ? severityRank[b.severity] : 9
+    if (ra != rb) {
+      return ra <=> rb
+    }
+    def srcCmp = (a.source ?: '') <=> (b.source ?: '')
+    if (srcCmp != 0) {
+      return srcCmp
+    }
+    def locCmp = (a.location ?: '') <=> (b.location ?: '')
+    if (locCmp != 0) {
+      return locCmp
+    }
+    return (a.ruleId ?: '') <=> (b.ruleId ?: '')
+  }
+
+  def counts = [
+    total: allFindings.size(),
+    critical: 0,
+    high: 0,
+    medium: 0,
+    low: 0,
+    secrets: 0,
+    cve: 0,
+    misconfig: 0,
+    sast: 0,
+  ]
+
+  for (def f in allFindings) {
+    switch (f.severity) {
+      case 'CRITICAL':
+        counts.critical++
+        break
+      case 'HIGH':
+        counts.high++
+        break
+      case 'MEDIUM':
+        counts.medium++
+        break
+      default:
+        counts.low++
+        break
+    }
+    switch (f.category) {
+      case 'secret':
+        counts.secrets++
+        break
+      case 'cve':
+        counts.cve++
+        break
+      case 'misconfig':
+        counts.misconfig++
+        break
+      case 'sast':
+        counts.sast++
+        break
+    }
+  }
+
+  return [
+    schemaVersion: '1.0',
+    generatedAt: generatedAt,
+    repo: repo,
+    branch: branch,
+    commit: commit,
+    buildUrl: buildUrl,
+    counts: counts,
+    scanners: scannerSummaries,
+    findings: allFindings,
+  ]
+}
+
+@NonCPS
+Map buildScannerEntry(String status, List findings) {
+  int critical = 0
+  int high = 0
+  int medium = 0
+  int low = 0
+  for (def f in findings) {
+    switch (f.severity) {
+      case 'CRITICAL':
+        critical++
+        break
+      case 'HIGH':
+        high++
+        break
+      case 'MEDIUM':
+        medium++
+        break
+      default:
+        low++
+        break
+    }
+  }
+  return [
+    status: status,
+    count: findings.size(),
+    critical: critical,
+    high: high,
+    medium: medium,
+    low: low,
+  ]
+}
+
+@NonCPS
+List parseGitleaksFindings(String repo, String rawText) {
+  def parsed = new JsonSlurperClassic().parseText(rawText)
+  if (!(parsed instanceof List)) {
+    return []
+  }
+
+  def findings = []
+  for (def item in parsed) {
+    if (!(item instanceof Map)) {
+      continue
+    }
+    def ruleId = (item.RuleID ?: 'gitleaks-secret').toString().trim()
+    def file = (item.File ?: '').toString().trim()
+    def lineSuffix = item.StartLine ? ":${item.StartLine}" : ''
+    def location = "${file}${lineSuffix}"
+    def title = truncateText((item.Description ?: ruleId).toString(), 200)
+
+    findings.add([
+      fingerprint: sha256Hex("gitleaks|${repo}|${ruleId}|${location}"),
+      source: 'gitleaks',
+      category: 'secret',
+      severity: 'CRITICAL',
+      ruleId: ruleId,
+      location: location,
+      title: title,
+    ])
+  }
+  return findings
+}
+
+@NonCPS
+List parseTrivyFindings(String repo, String source, String rawText) {
+  def parsed = new JsonSlurperClassic().parseText(rawText)
+  if (!(parsed instanceof Map) || !(parsed.Results instanceof List)) {
+    return []
+  }
+
+  def findings = []
+  for (def result in parsed.Results) {
+    if (!(result instanceof Map)) {
+      continue
+    }
+    def target = (result.Target ?: '').toString().trim()
+
+    if (result.Vulnerabilities instanceof List) {
+      for (def v in result.Vulnerabilities) {
+        if (!(v instanceof Map)) {
+          continue
+        }
+        def ruleId = (v.VulnerabilityID ?: 'UNKNOWN-CVE').toString().trim()
+        def pkg = (v.PkgName ?: '').toString().trim()
+        def installedVersion = (v.InstalledVersion ?: '').toString().trim()
+        def fixedVersion = (v.FixedVersion ?: '').toString().trim()
+        def severity = normalizeSeverity(v.Severity)
+        def title = truncateText((v.Title ?: "${pkg} ${ruleId}").toString(), 200)
+        def url = (v.PrimaryURL ?: '').toString().trim()
+
+        def entry = [
+          fingerprint: sha256Hex("${source}|${repo}|${ruleId}|${pkg}|${target}"),
+          source: source,
+          category: 'cve',
+          severity: severity,
+          ruleId: ruleId,
+          'package': pkg,
+          installedVersion: installedVersion,
+          fixedVersion: fixedVersion,
+          location: target,
+          title: title,
+        ]
+        if (url) {
+          entry.url = url
+        }
+        findings.add(entry)
+      }
+    }
+
+    if (result.Misconfigurations instanceof List) {
+      for (def m in result.Misconfigurations) {
+        if (!(m instanceof Map)) {
+          continue
+        }
+        def mStatus = (m.Status ?: 'FAIL').toString().trim().toUpperCase()
+        if (mStatus != 'FAIL') {
+          continue
+        }
+        def ruleId = (m.ID ?: m.AVDID ?: 'TRIVY-MISCONFIG').toString().trim()
+        def startLine = (m.CauseMetadata instanceof Map && m.CauseMetadata.StartLine)
+          ? ":${m.CauseMetadata.StartLine}"
+          : ''
+        def location = "${target}${startLine}"
+        def severity = normalizeSeverity(m.Severity)
+        def title = truncateText((m.Title ?: m.Message ?: ruleId).toString(), 200)
+        def resolution = truncateText((m.Resolution ?: '').toString(), 200)
+        def url = (m.PrimaryURL ?: '').toString().trim()
+
+        def entry = [
+          fingerprint: sha256Hex("${source}|${repo}|${ruleId}|${location}"),
+          source: source,
+          category: 'misconfig',
+          severity: severity,
+          ruleId: ruleId,
+          location: location,
+          title: title,
+        ]
+        if (resolution) {
+          entry.resolution = resolution
+        }
+        if (url) {
+          entry.url = url
+        }
+        findings.add(entry)
+      }
+    }
+
+    if (result.Secrets instanceof List) {
+      for (def s in result.Secrets) {
+        if (!(s instanceof Map)) {
+          continue
+        }
+        def ruleId = (s.RuleID ?: 'trivy-secret').toString().trim()
+        def startLine = s.StartLine ? ":${s.StartLine}" : ''
+        def location = "${target}${startLine}"
+        def severity = normalizeSeverity(s.Severity ?: 'HIGH')
+        def title = truncateText((s.Title ?: s.Category ?: ruleId).toString(), 200)
+
+        findings.add([
+          fingerprint: sha256Hex("${source}|${repo}|${ruleId}|${location}"),
+          source: source,
+          category: 'secret',
+          severity: severity,
+          ruleId: ruleId,
+          location: location,
+          title: title,
+        ])
+      }
+    }
+  }
+  return findings
+}
+
+@NonCPS
+List parseSemgrepFindings(String repo, String rawText) {
+  def parsed = new JsonSlurperClassic().parseText(rawText)
+  if (!(parsed instanceof Map) || !(parsed.results instanceof List)) {
+    return []
+  }
+
+  def findings = []
+  for (def r in parsed.results) {
+    if (!(r instanceof Map)) {
+      continue
+    }
+    def ruleId = (r.check_id ?: 'semgrep-rule').toString().trim()
+    def path = (r.path ?: '').toString().trim()
+    def startLine = (r.start instanceof Map && r.start.line) ? ":${r.start.line}" : ''
+    def location = "${path}${startLine}"
+    def extra = (r.extra instanceof Map) ? r.extra : [:]
+    def severity = normalizeSeverity(extra.severity ?: 'WARNING')
+    def title = truncateText((extra.message ?: ruleId).toString(), 220)
+    def owasp = ''
+    if (extra.metadata instanceof Map) {
+      owasp = extractFirstString(extra.metadata.owasp)
+    }
+
+    def entry = [
+      fingerprint: sha256Hex("semgrep|${repo}|${ruleId}|${location}"),
+      source: 'semgrep',
+      category: 'sast',
+      severity: severity,
+      ruleId: ruleId,
+      location: location,
+      title: title,
+    ]
+    if (owasp) {
+      entry.owasp = owasp
+    }
+    findings.add(entry)
+  }
+  return findings
+}
+
+@NonCPS
+String normalizeSeverity(def raw) {
+  def sev = (raw ?: '').toString().trim().toUpperCase()
+  switch (sev) {
+    case 'CRITICAL':
+      return 'CRITICAL'
+    case 'HIGH':
+    case 'ERROR':
+      return 'HIGH'
+    case 'MEDIUM':
+    case 'WARNING':
+    case 'MODERATE':
+      return 'MEDIUM'
+    case 'LOW':
+    case 'INFO':
+    case 'NOTE':
+      return 'LOW'
+    default:
+      return 'MEDIUM'
+  }
+}
+
+@NonCPS
+String extractFirstString(def value) {
+  if (value instanceof List && !value.isEmpty()) {
+    return value[0].toString().trim()
+  }
+  if (value != null) {
+    return value.toString().trim()
+  }
+  return ''
+}
+
+@NonCPS
+String truncateText(String text, int maxLen) {
+  def clean = (text ?: '').replaceAll('\\s+', ' ').trim()
+  if (clean.length() <= maxLen) {
+    return clean
+  }
+  return "${clean.substring(0, maxLen - 3)}..."
+}
+
+@NonCPS
+String sha256Hex(String input) {
+  def md = MessageDigest.getInstance('SHA-256')
+  byte[] digest = md.digest(input.getBytes('UTF-8'))
+  def sb = new StringBuilder(digest.length * 2)
+  for (byte b : digest) {
+    sb.append(String.format('%02x', b & 0xff))
+  }
+  return sb.toString()
+}
+
+@NonCPS
+String serializeSummaryJson(Map summary) {
+  return JsonOutput.prettyPrint(JsonOutput.toJson(summary)) + '\n'
+}
+
+@NonCPS
+String formatSummaryTable(Map summary, String summaryPath, boolean failOnFindings, boolean failOnSecrets) {
+  def rows = [
+    [label: 'gitleaks', data: summary.scanners.gitleaks],
+    [label: 'trivy-fs', data: summary.scanners.trivyFs],
+    [label: 'trivy-image', data: summary.scanners.trivyImage],
+    [label: 'semgrep', data: summary.scanners.semgrep],
+  ]
+
+  def sb = new StringBuilder()
+  sb.append("\n🛡️ SECURITY SCAN SUMMARY (${summary.repo} @ ${summary.branch} · ${summary.commit})\n")
+  sb.append("┌──────────────┬──────────┬───────┬──────┬──────┬──────┬──────┐\n")
+  sb.append("│ Scanner      │ Status   │ Total │ Crit │ High │ Med  │ Low  │\n")
+  sb.append("├──────────────┼──────────┼───────┼──────┼──────┼──────┼──────┤\n")
+  for (def row in rows) {
+    def d = row.data ?: [status: 'skipped', count: 0, critical: 0, high: 0, medium: 0, low: 0]
+    sb.append(String.format(
+      '│ %-12s │ %-8s │ %5d │ %4d │ %4d │ %4d │ %4d │%n',
+      row.label,
+      d.status,
+      d.count as int,
+      d.critical as int,
+      d.high as int,
+      d.medium as int,
+      d.low as int,
+    ))
+  }
+  sb.append("└──────────────┴──────────┴───────┴──────┴──────┴──────┴──────┘\n")
+  sb.append("📦 Summary: ${summaryPath} (total=${summary.counts.total}, secrets=${summary.counts.secrets}, cve=${summary.counts.cve}, misconfig=${summary.counts.misconfig}, sast=${summary.counts.sast})\n")
+  sb.append("ℹ️ Mode: failOnFindings=${failOnFindings}, failOnSecrets=${failOnSecrets}\n")
+  return sb.toString()
 }
