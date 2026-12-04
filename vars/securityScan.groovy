@@ -272,6 +272,14 @@ def call(Map config = [:]) {
   ]
 }
 
+String verifyReportProduced(String scannerName, String expectedStatus, String reportPath) {
+  if (!fileExists(reportPath)) {
+    echo "⚠️ ${scannerName} completed without producing ${reportPath} (fail-soft)."
+    return 'error'
+  }
+  return expectedStatus
+}
+
 String readReportIfAvailable(String status, String reportPath) {
   if (!(status in ['ok', 'findings'])) {
     return ''
@@ -368,7 +376,7 @@ String runGitleaksScan(Map opts) {
                 fi
               fi
 
-              CFG_PATH="$NABSTER_SEC_GITLEAKS_CFG"
+              CFG_PATH="${NABSTER_SEC_GITLEAKS_CFG:-}"
               if [ -z "$CFG_PATH" ] && [ -f ".gitleaks.toml" ]; then
                 CFG_PATH=".gitleaks.toml"
               fi
@@ -396,7 +404,7 @@ EOF
                 CFG_PATH="$TMP_CFG"
               fi
 
-              set -- detect --source "$SRC_DIR" --no-git --redact --report-format json --report-path "$NABSTER_SEC_REPORT" --exit-code 2
+              set -- detect --source "$SRC_DIR" --no-git --redact --report-format json --report-path "$NABSTER_SEC_REPORT" --exit-code 42
               if [ -n "$CFG_PATH" ]; then
                 set -- "$@" --config "$CFG_PATH"
               fi
@@ -410,10 +418,10 @@ EOF
     }
 
     if (exitCode == 0) {
-      return 'ok'
+      return verifyReportProduced('Gitleaks', 'ok', opts.reportPath)
     }
-    if (exitCode == 2) {
-      return 'findings'
+    if (exitCode == 42) {
+      return verifyReportProduced('Gitleaks', 'findings', opts.reportPath)
     }
     echo "⚠️ Gitleaks exited unexpectedly with code ${exitCode} (fail-soft)."
     return 'error'
@@ -486,7 +494,7 @@ String runTrivyFsScan(Map opts) {
     }
 
     if (exitCode == 0) {
-      return 'ok'
+      return verifyReportProduced('Trivy fs', 'ok', opts.reportPath)
     }
     echo "⚠️ Trivy fs exited with code ${exitCode} (fail-soft)."
     return 'error'
@@ -556,7 +564,7 @@ String runTrivyImageScan(Map opts) {
     }
 
     if (exitCode == 0) {
-      return 'ok'
+      return verifyReportProduced('Trivy image', 'ok', opts.reportPath)
     }
     echo "⚠️ Trivy image exited with code ${exitCode} (fail-soft)."
     return 'error'
@@ -623,7 +631,7 @@ String runSemgrepScan(Map opts) {
     }
 
     if (exitCode == 0) {
-      return 'ok'
+      return verifyReportProduced('Semgrep', 'ok', opts.reportPath)
     }
     echo "⚠️ Semgrep exited with code ${exitCode} (fail-soft)."
     return 'error'
