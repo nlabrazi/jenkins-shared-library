@@ -22,6 +22,20 @@ def call(Map config = [:]) {
   def dockerRegistry = config.dockerRegistry ?: 'ghcr.io'
   def dockerRepoName = config.dockerRepoName ?: ''
 
+  def runSecurityScan = false
+  def securityScanConfig = [:]
+  if (config.securityScan instanceof Map) {
+    runSecurityScan = true
+    securityScanConfig = new LinkedHashMap(config.securityScan)
+  } else if (config.containsKey('securityScan')) {
+    runSecurityScan = (config.securityScan as boolean)
+  }
+  if (config.securityScanConfig instanceof Map) {
+    securityScanConfig.putAll(config.securityScanConfig)
+  }
+
+  def builtDockerShaTag = ''
+
   pipeline {
     agent any
 
@@ -129,17 +143,50 @@ def call(Map config = [:]) {
               useGithubPackages: dockerUseGithubPackages,
               pushBranches: dockerPushBranches,
               tagLatest: dockerTagLatest,
+              cleanupLocalShaTag: !runSecurityScan,
             ]
             if (dockerRepoName) {
               dockerOpts.repoName = dockerRepoName
             }
-            dockerBuildAndPush(dockerOpts)
+            def dockerResult = dockerBuildAndPush(dockerOpts)
+            if (runSecurityScan && dockerResult?.shaTag) {
+              builtDockerShaTag = dockerResult.shaTag.toString().trim()
+            }
+          }
+        }
+      }
+
+      stage('Security scan') {
+        when {
+          expression { return runSecurityScan }
+        }
+        steps {
+          script {
+            def scanOpts = new LinkedHashMap(securityScanConfig)
+            if (!scanOpts.containsKey('trivyImage') && builtDockerShaTag) {
+              scanOpts.trivyImage = builtDockerShaTag
+            }
+            securityScan(scanOpts)
           }
         }
       }
     }
 
     post {
+      always {
+        script {
+          if (builtDockerShaTag) {
+            withEnv(["NABSTER_DOCKER_CLEANUP_TAG=${builtDockerShaTag}"]) {
+              sh '''#!/usr/bin/env bash
+                set -euo pipefail
+                echo "🧹 Removing local tag ${NABSTER_DOCKER_CLEANUP_TAG} (BuildKit cache preserved)..."
+                docker rmi "${NABSTER_DOCKER_CLEANUP_TAG}" >/dev/null 2>&1 || true
+              '''
+            }
+          }
+        }
+      }
+
       success {
         notifyTelegram('success')
       }
