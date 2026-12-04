@@ -789,7 +789,11 @@ Map buildScannerEntry(String status, List findings) {
 
 @NonCPS
 List parseGitleaksFindings(String repo, String rawText) {
-  def parsed = new JsonSlurperClassic().parseText(rawText)
+  def trimmed = (rawText ?: '').trim()
+  if (!trimmed || trimmed == 'null') {
+    return []
+  }
+  def parsed = new JsonSlurperClassic().parseText(trimmed)
   if (!(parsed instanceof List)) {
     return []
   }
