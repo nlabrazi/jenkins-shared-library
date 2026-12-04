@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.0] - 2026-12-04
+
 ### Added
 
 - Add `securityScan` shared step running pinned ephemeral Gitleaks, Trivy (`fs` & single/multi `image` via `trivyImage` / `trivyImages`), and Semgrep OSS containers with fail-soft execution and automatic skip on `renovate/*` branches
