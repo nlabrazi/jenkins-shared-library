@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `securityScan` shared step running pinned ephemeral Gitleaks, Trivy (`fs` & `image`), and Semgrep OSS containers with fail-soft execution and automatic skip on `renovate/*` branches
+- Normalize scanner outputs into `.security-reports/security-summary.json` with SHA-256 fingerprints, console summary table, and Jenkins artifact archiving
+- Integrate opt-in `securityScan` stage into `standardNodePipeline` with automatic `trivy image` scanning of freshly built images before local SHA tag cleanup
+
 ## [v0.4.0] - 2026-11-25
 
 ### Added
