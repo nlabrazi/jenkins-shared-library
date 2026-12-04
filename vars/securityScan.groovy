@@ -18,7 +18,7 @@ def call(Map config = [:]) {
 
   def skipOnRenovate = config.containsKey('skipOnRenovate') ? (config.skipOnRenovate as boolean) : true
   def failOnFindings = config.containsKey('failOnFindings') ? (config.failOnFindings as boolean) : false
-  def failOnSecrets = config.containsKey('failOnSecrets') ? (config.failOnSecrets as boolean) : false
+  def failOnSecrets = config.containsKey('failOnSecrets') ? (config.failOnSecrets as boolean) : true
   def archiveReports = config.containsKey('archiveReports') ? (config.archiveReports as boolean) : true
   def cleanupReportDir = config.containsKey('cleanupReportDir') ? (config.cleanupReportDir as boolean) : true
   def scannerTimeoutMinutes = config.containsKey('scannerTimeoutMinutes')

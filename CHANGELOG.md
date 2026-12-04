@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.2] - 2026-12-04
+
+### Changed
+
+- Enable `failOnSecrets: true` by default in `securityScan` (CVE, misconfig, and SAST findings remain report-only via `failOnFindings: false`)
+
 ## [v0.5.1] - 2026-12-04
 
 ### Fixed
