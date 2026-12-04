@@ -60,8 +60,9 @@ Jenkins Shared Library (`nabster-ci`) is a reusable Jenkins Pipeline library use
 The goal is to keep individual `Jenkinsfile` files concise and focused on project-specific steps while shared concerns — Telegram build & release notifications, ephemeral GitHub Packages authentication, BuildKit secret injection, GHCR image publishing, and standardized Node/Nuxt pipelines — live in one versioned library.
 
 - ♻️ Reusable global Jenkins Pipeline steps stored under `vars/` and versioned independently from application repositories.
-- 🧩 Complete declarative Node/Nuxt pipeline ([`standardNodePipeline`](vars/standardNodePipeline.groovy)) supporting check, typecheck, unit tests, build, E2E, and optional GHCR image publishing.
+- 🧩 Complete declarative Node/Nuxt pipeline ([`standardNodePipeline`](vars/standardNodePipeline.groovy)) supporting check, typecheck, unit tests, build, E2E, optional GHCR image publishing, and optional non-blocking security scanning.
 - 🐳 Docker BuildKit helpers ([`dockerBuildAndPush`](vars/dockerBuildAndPush.groovy) & [`dockerBuildWithPackages`](vars/dockerBuildWithPackages.groovy)) injecting ephemeral `.npmrc` secrets cleanly, publishing OCI-labeled images to **GHCR (`ghcr.io`)**, using isolated `DOCKER_CONFIG`, and cleaning up local SHA tags after build/push to prevent VPS disk bloat.
+- 🛡️ Ephemeral container security scanning ([`securityScan`](vars/securityScan.groovy)) running pinned **Gitleaks**, **Trivy** (`fs` & built `image`), and **Semgrep OSS** scans, normalizing findings into a fingerprinted `security-summary.json` archived as Jenkins build artifacts, skipping `renovate/*` branches by default, and remaining report-only unless explicitly enforced.
 - 🔐 Ephemeral `npm ci` helper ([`npmCi`](vars/npmCi.groovy)) configuring `@nlabrazi` GitHub Packages authentication with `umask 077` without leaking tokens.
 - 📬 Resilient Telegram notifications ([`notifyTelegram`](vars/notifyTelegram.groovy)) for build start/success/failure and package releases — automatically suppressing noisy `started` and `success` notifications on `renovate/*` branches while still alerting on failures.
 
@@ -73,7 +74,7 @@ The goal is to keep individual `Jenkinsfile` files concise and focused on projec
 - 🔄 Add shared helpers for deployment workflows.
 - 📊 Integrate deployment status reporting with Sentinel.
 - 🔔 Add notification rules such as `fixed` (recovery after failure) and deployment-only events.
-- 🛡️ Evaluate optional non-blocking Trivy/Semgrep security reporting stages.
+- 🛡️ Add optional `docker push` retry (`3x`) for transient GHCR `unknown blob` errors and optional secret-leak alert hooks.
 
 ---
 
@@ -124,6 +125,7 @@ jenkins-shared-library/
 │   ├── dockerBuildWithPackages.groovy
 │   ├── notifyTelegram.groovy
 │   ├── npmCi.groovy
+│   ├── securityScan.groovy
 │   └── standardNodePipeline.groovy
 ├── .env.example
 ├── CHANGELOG.md
@@ -185,13 +187,15 @@ standardNodePipeline(
     unitTests: true,
     build: true,
     dockerImage: 'myapp',
-    dockerTarget: 'prod'
+    dockerTarget: 'prod',
+    securityScan: true
 )
 ```
 
 When `dockerImage` is set:
 - On pull requests and `staging`, Jenkins builds the Docker image with BuildKit (`id=npmrc`) to validate the `Dockerfile` without pushing.
 - On `master` (configurable via `dockerPushBranches`), Jenkins pushes `ghcr.io/nlabrazi/<dockerImage>:sha-<shortSha>` and `:latest` with OCI `org.opencontainers.image.*` labels using an isolated ephemeral `DOCKER_CONFIG`, then deletes the local `:sha-<shortSha>` tag to keep disk usage clean while preserving BuildKit cache.
+- When `securityScan: true` (or a config map) is also enabled, `standardNodePipeline` keeps the local `:sha-<shortSha>` tag long enough to run `trivy image` against the freshly built image, then always cleans it up in `post { always }`.
 
 #### 2. Standalone GHCR Build & Push (`dockerBuildAndPush`)
 
@@ -268,12 +272,39 @@ pipeline {
 }
 ```
 
+#### 4. Standalone Security Scanning (`securityScan`)
+
+For custom declarative pipelines (or Python / multi-container repos), invoke `securityScan` directly in a stage:
+
+```groovy
+stage('Security scan') {
+    steps {
+        securityScan(
+            trivyImages: [
+                'ghcr.io/nlabrazi/myapp-api:sha-a1b2c3d',
+                'ghcr.io/nlabrazi/myapp-ui:sha-a1b2c3d',
+            ],
+            semgrepConfigs: ['p/owasp-top-ten', 'p/python', 'p/dockerfile'],
+            failOnSecrets: false,
+            failOnFindings: false
+        )
+    }
+}
+```
+
+Key design choices:
+- **Pinned ephemeral containers**: defaults to `zricethezav/gitleaks:v8.30.1`, `aquasec/trivy:0.76.2`, and `semgrep/semgrep:1.187.0` with telemetry disabled (`--disable-telemetry`, `--metrics=off`) and sequential execution to bound VPS memory usage.
+- **Zero noise on Renovate waves**: skips automatically on `renovate/*` branches (`skipOnRenovate: true`) and never marks builds `UNSTABLE` in report-only mode (`failOnFindings: false`, `failOnSecrets: false`), preserving fast-forward automerge.
+- **Least-privilege Docker-out-of-Docker**: Gitleaks scans tracked files via `git archive HEAD` (avoiding `node_modules` / build artifacts) with `--redact`, Trivy persists its DB cache under `${JENKINS_HOME}/caches/trivy` when writable (falling back to `/tmp/trivy-cache`), and `/var/run/docker.sock:ro` is mounted **only** for `trivy image`.
+- **Normalized report contract**: archives `.security-reports/*.json` including `.security-reports/security-summary.json` (`schemaVersion: "1.0"`, counts by severity/category, scanner statuses, and SHA-256 fingerprinted `findings[]` without raw secrets or source snippets) so downstream automation (VPS baseline diffs, Sentinel, or Nexus) can consume one stable schema.
+
 <a id="pipeline-steps-reference"></a>
 ### 📚 Pipeline Steps Reference
 
 | Step | Source | Key Parameters & Behavior |
 |---|---|---|
-| `standardNodePipeline` | [`vars/standardNodePipeline.groovy`](vars/standardNodePipeline.groovy) | `image` (`node:26`), `dockerArgs`, `workingDir` (`.`), `useGithubPackages` (`true`), `check` (`true`), `typecheck` (`false`), `unitTests` (`true`), `build` (`true`), `e2e` (`false`), `dockerImage`, `dockerTarget`, `dockerDockerfile`, `dockerContext`, `dockerPushBranches` (`['master']`), `dockerUseGithubPackages`, `dockerTagLatest` (`true`), `dockerOwner` (`nlabrazi`), `dockerRegistry` (`ghcr.io`), `dockerRepoName`. |
+| `standardNodePipeline` | [`vars/standardNodePipeline.groovy`](vars/standardNodePipeline.groovy) | `image` (`node:26`), `dockerArgs`, `workingDir` (`.`), `useGithubPackages` (`true`), `check` (`true`), `typecheck` (`false`), `unitTests` (`true`), `build` (`true`), `e2e` (`false`), `dockerImage`, `dockerTarget`, `dockerDockerfile`, `dockerContext`, `dockerPushBranches` (`['master']`), `dockerUseGithubPackages`, `dockerTagLatest` (`true`), `dockerOwner` (`nlabrazi`), `dockerRegistry` (`ghcr.io`), `dockerRepoName`, `securityScan` (`false` or Map), `securityScanConfig` (`[:]`). |
+| `securityScan` | [`vars/securityScan.groovy`](vars/securityScan.groovy) | `workingDir` (`.`), `reportDir` (`.security-reports`), `gitleaks` (`true`), `trivy` (`true`), `trivyImage` (`''`), `trivyImages` (`[]`), `semgrep` (`true`), `skipOnRenovate` (`true`), `failOnFindings` (`false`), `failOnSecrets` (`false`), `archiveReports` (`true`), `cleanupReportDir` (`true`), `scannerTimeoutMinutes` (`10`), `gitleaksDockerImage` (`zricethezav/gitleaks:v8.30.1`), `trivyDockerImage` (`aquasec/trivy:0.76.2`), `semgrepDockerImage` (`semgrep/semgrep:1.187.0`), `gitleaksConfig` (`''`), `trivySeverity` (`HIGH,CRITICAL`), `trivyFsScanners` (`vuln,misconfig` when Gitleaks is enabled, else `vuln,misconfig,secret`), `trivyImageScanners` (`vuln,secret`), `trivyIgnoreUnfixed` (`false`), `trivySkipDirs`, `trivyCacheDir`, `dockerSocketGid`, `semgrepConfigs` (`['p/owasp-top-ten', 'p/typescript', 'p/dockerfile']`), `semgrepExcludes`, `semgrepMemoryLimit` (`2g`). Runs pinned containers sequentially, normalizes findings into `security-summary.json` with stable repo-relative/image-normalized SHA-256 fingerprints, prints a console table, archives JSON reports, and cleans up `reportDir` from the workspace afterwards. |
 | `dockerBuildAndPush` | [`vars/dockerBuildAndPush.groovy`](vars/dockerBuildAndPush.groovy) | `imageName` *(required)*, `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `owner` (`nlabrazi`), `registry` (`ghcr.io`), `repoName`, `useGithubPackages` (`true`), `pushBranches` (`['master']`), `push` *(override)*, `tagLatest` (`true`), `cleanupLocalShaTag` (`true`), `tags` (`[]`), `buildArgs` (`[:]`), `secretId` (`npmrc`), `credentialsId` / `ghcrCredentialsId` (`github-packages-publish`). Namespaces helper env vars under `NABSTER_DOCKER_*` to prevent collisions with Docker's reserved `DOCKER_CONTEXT` variable and guards optional vars under `set -u`. |
 | `dockerBuildWithPackages` | [`vars/dockerBuildWithPackages.groovy`](vars/dockerBuildWithPackages.groovy) | `image` *(required)*, `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `secretId` (`npmrc`), `credentialsId` (`github-packages-publish`), `scope` (`@nlabrazi`), `registryHost` (`npm.pkg.github.com`). Builds locally with BuildKit and ephemeral `umask 077` `.npmrc` secret mount. |
 | `npmCi` | [`vars/npmCi.groovy`](vars/npmCi.groovy) | `workingDir` (`.`), `useGithubPackages` (`true`), `credentialsId` (`github-packages-publish`), `scope` (`@nlabrazi`), `registryHost` (`npm.pkg.github.com`). Runs `npm ci` with an ephemeral `NPM_CONFIG_USERCONFIG` file deleted automatically on exit. |
