@@ -557,6 +557,15 @@ String runTrivyFsScan(Map opts) {
                 IFS="$OLD_IFS"
               fi
 
+              LOCK_FILE="$CACHE_DIR/.nabster-trivy.lock"
+              if command -v flock >/dev/null 2>&1; then
+                exec 9>>"$LOCK_FILE"
+                if ! flock -n -x 9; then
+                  echo "⏳ Waiting for shared Trivy cache lock ($LOCK_FILE)..."
+                  flock -x 9
+                fi
+              fi
+
               trivy "$@" "$NABSTER_SEC_WORKDIR"
             ''',
             returnStatus: true,
@@ -625,6 +634,15 @@ String runTrivyImageScan(Map opts) {
 
               if [ "$NABSTER_SEC_TRIVY_IGNORE_UNFIXED" = "true" ]; then
                 set -- "$@" --ignore-unfixed
+              fi
+
+              LOCK_FILE="$CACHE_DIR/.nabster-trivy.lock"
+              if command -v flock >/dev/null 2>&1; then
+                exec 9>>"$LOCK_FILE"
+                if ! flock -n -x 9; then
+                  echo "⏳ Waiting for shared Trivy cache lock ($LOCK_FILE)..."
+                  flock -x 9
+                fi
               fi
 
               trivy "$@" "$NABSTER_SEC_TARGET_IMAGE"

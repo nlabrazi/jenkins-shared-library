@@ -295,7 +295,7 @@ stage('Security scan') {
 Key design choices:
 - **Pinned ephemeral containers**: defaults to `zricethezav/gitleaks:v8.30.1`, `aquasec/trivy:0.76.2`, and `semgrep/semgrep:1.187.0` with telemetry disabled (`--disable-telemetry`, `--metrics=off`) and sequential execution to bound VPS memory usage.
 - **Zero noise on Renovate waves**: skips automatically on `renovate/*` branches (`skipOnRenovate: true`) and never marks builds `UNSTABLE` in report-only mode (`failOnFindings: false`, `failOnSecrets: false`), preserving fast-forward automerge.
-- **Least-privilege Docker-out-of-Docker**: Gitleaks scans tracked files via `git archive HEAD` (avoiding `node_modules` / build artifacts) with `--redact`, Trivy persists its DB cache under `${JENKINS_HOME}/caches/trivy` when writable (falling back to `/tmp/trivy-cache`), and `/var/run/docker.sock:ro` is mounted **only** for `trivy image`.
+- **Least-privilege Docker-out-of-Docker**: Gitleaks scans tracked files via `git archive HEAD` (avoiding `node_modules` / build artifacts) with `--redact`, Trivy persists its DB cache under `${JENKINS_HOME}/caches/trivy` when writable (serialized across concurrent builds with `flock` to avoid BoltDB cache lock timeouts, falling back to `/tmp/trivy-cache`), and `/var/run/docker.sock:ro` is mounted **only** for `trivy image`.
 - **Normalized report contract**: archives `.security-reports/*.json` including `.security-reports/security-summary.json` (`schemaVersion: "1.0"`, counts by severity/category, scanner statuses, and SHA-256 fingerprinted `findings[]` without raw secrets or source snippets) so downstream automation (VPS baseline diffs, Sentinel, or Nexus) can consume one stable schema.
 
 <a id="pipeline-steps-reference"></a>

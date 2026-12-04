@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-04
+
+### Fixed
+
+- Serialize shared Trivy cache access across concurrent Jenkins builds with `flock` in `securityScan` to prevent BoltDB `fscache` lock timeout errors
+
 ## [v0.5.0] - 2026-12-04
 
 ### Added
