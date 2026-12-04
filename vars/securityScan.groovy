@@ -10,7 +10,11 @@ def call(Map config = [:]) {
   def runGitleaks = config.containsKey('gitleaks') ? (config.gitleaks as boolean) : true
   def runTrivyFs = config.containsKey('trivy') ? (config.trivy as boolean) : true
   def runSemgrep = config.containsKey('semgrep') ? (config.semgrep as boolean) : true
-  def trivyTargetImage = (config.trivyImage ?: '').toString().trim()
+  def trivyTargetImages = normalizeStringList(config.containsKey('trivyImages') ? config.trivyImages : [])
+  def singleTrivyImage = (config.trivyImage ?: '').toString().trim()
+  if (singleTrivyImage && !trivyTargetImages.contains(singleTrivyImage)) {
+    trivyTargetImages.add(0, singleTrivyImage)
+  }
 
   def skipOnRenovate = config.containsKey('skipOnRenovate') ? (config.skipOnRenovate as boolean) : true
   def failOnFindings = config.containsKey('failOnFindings') ? (config.failOnFindings as boolean) : false
@@ -75,8 +79,8 @@ def call(Map config = [:]) {
   validateDockerRef('gitleaksDockerImage', gitleaksDockerImage)
   validateDockerRef('trivyDockerImage', trivyDockerImage)
   validateDockerRef('semgrepDockerImage', semgrepDockerImage)
-  if (trivyTargetImage) {
-    validateDockerRef('trivyImage', trivyTargetImage)
+  for (def targetImg in trivyTargetImages) {
+    validateDockerRef('trivyImage', targetImg)
   }
   if (!(trivySeverity ==~ /^[A-Z]+(,[A-Z]+)*$/)) {
     error "securityScan received an invalid trivySeverity: '${trivySeverity}'."
@@ -128,14 +132,25 @@ def call(Map config = [:]) {
   def scannerStatuses = [
     gitleaks: runGitleaks ? 'pending' : 'skipped',
     trivyFs: runTrivyFs ? 'pending' : 'skipped',
-    trivyImage: trivyTargetImage ? 'pending' : 'skipped',
+    trivyImage: !trivyTargetImages.isEmpty() ? 'pending' : 'skipped',
     semgrep: (runSemgrep && !semgrepConfigs.isEmpty()) ? 'pending' : 'skipped',
   ]
+
+  def trivyImageReportFiles = []
+  for (int i = 0; i < trivyTargetImages.size(); i++) {
+    if (trivyTargetImages.size() == 1) {
+      trivyImageReportFiles.add("${reportDir}/trivy-image.json")
+    } else {
+      def slug = sanitizeImageSlug(trivyTargetImages[i])
+      trivyImageReportFiles.add("${reportDir}/trivy-image-${i + 1}-${slug}.json")
+    }
+  }
 
   def reportFiles = [
     gitleaks: "${reportDir}/gitleaks.json",
     trivyFs: "${reportDir}/trivy-fs.json",
-    trivyImage: "${reportDir}/trivy-image.json",
+    trivyImage: trivyImageReportFiles.size() == 1 ? trivyImageReportFiles[0] : "${reportDir}/trivy-image.json",
+    trivyImages: trivyImageReportFiles,
     semgrep: "${reportDir}/semgrep.json",
   ]
 
@@ -188,18 +203,33 @@ def call(Map config = [:]) {
       )
     }
 
-    if (trivyTargetImage) {
-      scannerStatuses.trivyImage = runTrivyImageScan(
-        dockerImage: trivyDockerImage,
-        targetImage: trivyTargetImage,
-        reportPath: reportFiles.trivyImage,
-        scanners: trivyImageScanners,
-        severity: trivySeverity,
-        ignoreUnfixed: trivyIgnoreUnfixed,
-        cacheDir: effectiveTrivyCacheDir,
-        dockerSocketGid: dockerSocketGid,
-        timeoutMinutes: scannerTimeoutMinutes,
-      )
+    def trivyImageRuns = []
+    if (!trivyTargetImages.isEmpty()) {
+      def anyImageError = false
+      for (int i = 0; i < trivyTargetImages.size(); i++) {
+        def targetImg = trivyTargetImages[i]
+        def imgReportPath = trivyImageReportFiles[i]
+        def imgStatus = runTrivyImageScan(
+          dockerImage: trivyDockerImage,
+          targetImage: targetImg,
+          reportPath: imgReportPath,
+          scanners: trivyImageScanners,
+          severity: trivySeverity,
+          ignoreUnfixed: trivyIgnoreUnfixed,
+          cacheDir: effectiveTrivyCacheDir,
+          dockerSocketGid: dockerSocketGid,
+          timeoutMinutes: scannerTimeoutMinutes,
+        )
+        if (imgStatus == 'error') {
+          anyImageError = true
+        }
+        trivyImageRuns.add([
+          image: targetImg,
+          status: imgStatus,
+          reportPath: imgReportPath,
+        ])
+      }
+      scannerStatuses.trivyImage = anyImageError ? 'error' : 'ok'
     }
 
     if (runSemgrep && !semgrepConfigs.isEmpty()) {
@@ -214,10 +244,19 @@ def call(Map config = [:]) {
       )
     }
 
+    def trivyImageReports = []
+    for (def run in trivyImageRuns) {
+      trivyImageReports.add([
+        image: run.image,
+        status: run.status,
+        rawText: readReportIfAvailable(run.status, run.reportPath),
+      ])
+    }
+
     def rawReports = [
       gitleaks: readReportIfAvailable(scannerStatuses.gitleaks, reportFiles.gitleaks),
       trivyFs: readReportIfAvailable(scannerStatuses.trivyFs, reportFiles.trivyFs),
-      trivyImage: readReportIfAvailable(scannerStatuses.trivyImage, reportFiles.trivyImage),
+      trivyImages: trivyImageReports,
       semgrep: readReportIfAvailable(scannerStatuses.semgrep, reportFiles.semgrep),
     ]
 
@@ -362,7 +401,10 @@ String runGitleaksScan(Map opts) {
             script: '''#!/bin/sh
               set -eu
 
-              SRC_DIR="$NABSTER_SEC_WORKDIR"
+              WORKSPACE_DIR="$(pwd)"
+              REPORT_ABS="$WORKSPACE_DIR/$NABSTER_SEC_REPORT"
+              SCAN_ROOT="$WORKSPACE_DIR"
+              SCAN_TARGET="$NABSTER_SEC_WORKDIR"
               TMP_ARCHIVE=""
               TMP_CFG=""
               cleanup() {
@@ -379,14 +421,16 @@ String runGitleaksScan(Map opts) {
                 TMP_ARCHIVE="$(mktemp -d /tmp/nabster-gitleaks-src.XXXXXX)"
                 if [ "$NABSTER_SEC_WORKDIR" = "." ]; then
                   if git -c safe.directory='*' archive HEAD | tar -x -C "$TMP_ARCHIVE"; then
-                    SRC_DIR="$TMP_ARCHIVE"
+                    SCAN_ROOT="$TMP_ARCHIVE"
+                    SCAN_TARGET="."
                   else
                     rm -rf "$TMP_ARCHIVE"
                     TMP_ARCHIVE=""
                   fi
                 else
                   if git -c safe.directory='*' archive HEAD -- "$NABSTER_SEC_WORKDIR" | tar -x -C "$TMP_ARCHIVE" && [ -d "$TMP_ARCHIVE/$NABSTER_SEC_WORKDIR" ]; then
-                    SRC_DIR="$TMP_ARCHIVE/$NABSTER_SEC_WORKDIR"
+                    SCAN_ROOT="$TMP_ARCHIVE"
+                    SCAN_TARGET="$NABSTER_SEC_WORKDIR"
                   else
                     rm -rf "$TMP_ARCHIVE"
                     TMP_ARCHIVE=""
@@ -395,8 +439,8 @@ String runGitleaksScan(Map opts) {
               fi
 
               CFG_PATH="${NABSTER_SEC_GITLEAKS_CFG:-}"
-              if [ -z "$CFG_PATH" ] && [ -f ".gitleaks.toml" ]; then
-                CFG_PATH=".gitleaks.toml"
+              if [ -z "$CFG_PATH" ] && [ -f "$WORKSPACE_DIR/.gitleaks.toml" ]; then
+                CFG_PATH="$WORKSPACE_DIR/.gitleaks.toml"
               fi
 
               if [ -z "$CFG_PATH" ] && [ -z "$TMP_ARCHIVE" ]; then
@@ -422,9 +466,19 @@ EOF
                 CFG_PATH="$TMP_CFG"
               fi
 
-              set -- detect --source "$SRC_DIR" --no-git --redact --report-format json --report-path "$NABSTER_SEC_REPORT" --exit-code 42
+              CFG_ABS=""
               if [ -n "$CFG_PATH" ]; then
-                set -- "$@" --config "$CFG_PATH"
+                case "$CFG_PATH" in
+                  /*) CFG_ABS="$CFG_PATH" ;;
+                  *) CFG_ABS="$WORKSPACE_DIR/$CFG_PATH" ;;
+                esac
+              fi
+
+              cd "$SCAN_ROOT"
+
+              set -- detect --source "$SCAN_TARGET" --no-git --redact --report-format json --report-path "$REPORT_ABS" --exit-code 42
+              if [ -n "$CFG_ABS" ]; then
+                set -- "$@" --config "$CFG_ABS"
               fi
 
               gitleaks "$@"
@@ -682,10 +736,33 @@ Map buildSecuritySummary(
   for (def spec in specs) {
     def key = spec.key
     def status = (scannerStatuses[key] ?: 'skipped').toString()
-    def rawText = (rawReports[key] ?: '').toString().trim()
     def parsedFindings = []
 
-    if (status in ['ok', 'findings']) {
+    if (key == 'trivyImage' && rawReports.trivyImages instanceof List) {
+      def imageReports = rawReports.trivyImages
+      if (imageReports.isEmpty()) {
+        status = 'skipped'
+      } else {
+        def hadError = (status == 'error')
+        for (def entry in imageReports) {
+          def entryStatus = (entry.status ?: 'error').toString()
+          def entryText = (entry.rawText ?: '').toString().trim()
+          if (entryStatus in ['ok', 'findings']) {
+            try {
+              if (entryText) {
+                parsedFindings.addAll(parseTrivyFindings(repo, spec.source, entryText))
+              }
+            } catch (Exception ignored) {
+              hadError = true
+            }
+          } else if (entryStatus == 'error') {
+            hadError = true
+          }
+        }
+        status = hadError ? 'error' : (parsedFindings.isEmpty() ? 'ok' : 'findings')
+      }
+    } else if (status in ['ok', 'findings']) {
+      def rawText = (rawReports[key] ?: '').toString().trim()
       try {
         if (rawText) {
           if (spec.parser == 'gitleaks') {
@@ -830,7 +907,7 @@ List parseGitleaksFindings(String repo, String rawText) {
       continue
     }
     def ruleId = (item.RuleID ?: 'gitleaks-secret').toString().trim()
-    def file = (item.File ?: '').toString().trim()
+    def file = (item.File ?: '').toString().trim().replaceAll('^\\./', '')
     def lineSuffix = item.StartLine ? ":${item.StartLine}" : ''
     def location = "${file}${lineSuffix}"
     def title = truncateText((item.Description ?: ruleId).toString(), 200)
@@ -855,12 +932,15 @@ List parseTrivyFindings(String repo, String source, String rawText) {
     return []
   }
 
+  def artifactName = (parsed.ArtifactName ?: '').toString().trim()
+  def stableArtifact = source == 'trivy-image' ? stripEphemeralImageSuffix(artifactName) : ''
+
   def findings = []
   for (def result in parsed.Results) {
     if (!(result instanceof Map)) {
       continue
     }
-    def target = (result.Target ?: '').toString().trim()
+    def target = normalizeTrivyTarget(source, artifactName, stableArtifact, (result.Target ?: '').toString().trim())
 
     if (result.Vulnerabilities instanceof List) {
       for (def v in result.Vulnerabilities) {
@@ -997,6 +1077,44 @@ List parseSemgrepFindings(String repo, String rawText) {
     findings.add(entry)
   }
   return findings
+}
+
+@NonCPS
+String sanitizeImageSlug(String imageRef) {
+  def withoutDigest = (imageRef ?: '').replaceAll('@sha256:[0-9a-fA-F]+$', '')
+  def lastSlash = withoutDigest.lastIndexOf('/')
+  def namePart = lastSlash >= 0 ? withoutDigest.substring(lastSlash + 1) : withoutDigest
+  def colonIdx = namePart.indexOf(':')
+  if (colonIdx >= 0) {
+    namePart = namePart.substring(0, colonIdx)
+  }
+  def slug = namePart.toLowerCase().replaceAll('[^a-z0-9]+', '-').replaceAll('^-+|-+$', '')
+  if (!slug) {
+    return 'image'
+  }
+  return slug.length() > 40 ? slug.substring(0, 40) : slug
+}
+
+@NonCPS
+String stripEphemeralImageSuffix(String imageRef) {
+  def clean = (imageRef ?: '').trim()
+  clean = clean.replaceAll('@sha256:[0-9a-fA-F]+$', '')
+  clean = clean.replaceAll(':sha-[0-9a-fA-F]+$', '')
+  return clean
+}
+
+@NonCPS
+String normalizeTrivyTarget(String source, String artifactName, String stableArtifact, String rawTarget) {
+  if (source != 'trivy-image') {
+    return rawTarget
+  }
+  if (artifactName && rawTarget.startsWith(artifactName)) {
+    return stableArtifact + rawTarget.substring(artifactName.length())
+  }
+  if (stableArtifact) {
+    return rawTarget ? "${stableArtifact}::${rawTarget}" : stableArtifact
+  }
+  return rawTarget
 }
 
 @NonCPS

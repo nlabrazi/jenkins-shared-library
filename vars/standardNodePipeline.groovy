@@ -180,7 +180,7 @@ def call(Map config = [:]) {
         steps {
           script {
             def scanOpts = new LinkedHashMap(securityScanConfig)
-            if (!scanOpts.containsKey('trivyImage') && builtDockerShaTag) {
+            if (!scanOpts.containsKey('trivyImage') && !scanOpts.containsKey('trivyImages') && builtDockerShaTag) {
               scanOpts.trivyImage = builtDockerShaTag
             }
             securityScan(scanOpts)
