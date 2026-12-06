@@ -7,7 +7,17 @@ def call(Map config = [:]) {
   def runTypecheck = config.containsKey('typecheck') ? config.typecheck : false
   def runUnitTests = config.containsKey('unitTests') ? config.unitTests : true
   def runBuild = config.containsKey('build') ? config.build : true
-  def runE2e = config.containsKey('e2e') ? config.e2e : false
+  def runE2e = false
+  def e2eConfig = [:]
+  if (config.e2e instanceof Map) {
+    runE2e = true
+    e2eConfig = new LinkedHashMap(config.e2e)
+  } else if (config.containsKey('e2e')) {
+    runE2e = (config.e2e as boolean)
+  }
+  if (config.e2eConfig instanceof Map) {
+    e2eConfig.putAll(config.e2eConfig)
+  }
 
   def dockerImage = (config.dockerImage ?: '').toString().trim()
   def dockerTarget = (config.dockerTarget ?: '').toString().trim()
@@ -130,16 +140,20 @@ def call(Map config = [:]) {
               }
             }
           }
+        }
+      }
 
-          stage('End-to-end tests') {
-            when {
-              expression { return runE2e }
+      stage('End-to-end tests') {
+        when {
+          expression { return runE2e }
+        }
+        steps {
+          script {
+            def e2eOpts = new LinkedHashMap(e2eConfig)
+            if (!e2eOpts.containsKey('workingDir')) {
+              e2eOpts.workingDir = workingDir
             }
-            steps {
-              dir(workingDir) {
-                sh 'npm run test:e2e'
-              }
-            }
+            runPlaywrightE2e(e2eOpts)
           }
         }
       }

@@ -60,7 +60,8 @@ Jenkins Shared Library (`nabster-ci`) is a reusable Jenkins Pipeline library use
 The goal is to keep individual `Jenkinsfile` files concise and focused on project-specific steps while shared concerns — Telegram build & release notifications, ephemeral GitHub Packages authentication, BuildKit secret injection, GHCR image publishing, and standardized Node/Nuxt pipelines — live in one versioned library.
 
 - ♻️ Reusable global Jenkins Pipeline steps stored under `vars/` and versioned independently from application repositories.
-- 🧩 Complete declarative Node/Nuxt pipeline ([`standardNodePipeline`](vars/standardNodePipeline.groovy)) supporting check, typecheck, unit tests, build, E2E, optional GHCR image publishing, and optional security scanning.
+- 🧩 Complete declarative Node/Nuxt pipeline ([`standardNodePipeline`](vars/standardNodePipeline.groovy)) supporting check, typecheck, unit tests, build, dynamic Playwright E2E, optional GHCR image publishing, and optional security scanning.
+- 🎭 Lockfile-driven Playwright E2E helper ([`runPlaywrightE2e`](vars/runPlaywrightE2e.groovy)) resolving the exact `@playwright/test` version from `package-lock.json` and running tests inside the matching `mcr.microsoft.com/playwright:v<version>-noble` container — zero hardcoded Playwright versions in application `Jenkinsfile`s.
 - 🐳 Docker BuildKit helpers ([`dockerBuildAndPush`](vars/dockerBuildAndPush.groovy) & [`dockerBuildWithPackages`](vars/dockerBuildWithPackages.groovy)) injecting ephemeral `.npmrc` secrets cleanly, publishing OCI-labeled images to **GHCR (`ghcr.io`)**, using isolated `DOCKER_CONFIG`, and cleaning up local SHA tags after build/push to prevent VPS disk bloat.
 - 🛡️ Ephemeral container security scanning ([`securityScan`](vars/securityScan.groovy)) running pinned **Gitleaks**, **Trivy** (`fs` & built `image`), and **Semgrep OSS** scans, normalizing findings into a fingerprinted `security-summary.json` archived as Jenkins build artifacts, skipping `renovate/*` branches by default, failing builds on detected secrets (`failOnSecrets: true`), and keeping CVE/SAST findings non-blocking by default.
 - 🔐 Ephemeral `npm ci` helper ([`npmCi`](vars/npmCi.groovy)) configuring `@nlabrazi` GitHub Packages authentication with `umask 077` without leaking tokens.
@@ -125,6 +126,7 @@ jenkins-shared-library/
 │   ├── dockerBuildWithPackages.groovy
 │   ├── notifyTelegram.groovy
 │   ├── npmCi.groovy
+│   ├── runPlaywrightE2e.groovy
 │   ├── securityScan.groovy
 │   └── standardNodePipeline.groovy
 ├── .env.example
@@ -182,15 +184,18 @@ For standardized Node/Nuxt repositories following the `check`, `typecheck`, `tes
 @Library('nabster-ci') _
 
 standardNodePipeline(
-    image: 'node:26',
     typecheck: true,
     unitTests: true,
     build: true,
+    e2e: true,
     dockerImage: 'myapp',
     dockerTarget: 'prod',
     securityScan: true
 )
 ```
+
+- `image` defaults to `node:26`, so standard apps do not need to repeat it in their `Jenkinsfile`.
+- When `e2e: true` (or a config map) is enabled, `standardNodePipeline` runs a dedicated `End-to-end tests` stage via `runPlaywrightE2e`, automatically selecting `mcr.microsoft.com/playwright:v<version>-noble` from `package-lock.json`.
 
 When `dockerImage` is set:
 - On pull requests and `staging`, Jenkins builds the Docker image with BuildKit (`id=npmrc`) to validate the `Dockerfile` without pushing.
@@ -298,12 +303,37 @@ Key design choices:
 - **Least-privilege Docker-out-of-Docker**: Gitleaks scans tracked files via `git archive HEAD` (avoiding `node_modules` / build artifacts) with `--redact`, Trivy persists its DB cache under `${JENKINS_HOME}/caches/trivy` when writable (serialized across concurrent builds with `flock` to avoid BoltDB cache lock timeouts, falling back to `/tmp/trivy-cache`), and `/var/run/docker.sock:ro` is mounted **only** for `trivy image`.
 - **Normalized report contract**: archives `.security-reports/*.json` including `.security-reports/security-summary.json` (`schemaVersion: "1.0"`, counts by severity/category, scanner statuses, and SHA-256 fingerprinted `findings[]` without raw secrets or source snippets) so downstream automation (VPS baseline diffs, Sentinel, or Nexus) can consume one stable schema.
 
+#### 5. Standalone Playwright E2E Runner (`runPlaywrightE2e`)
+
+For custom declarative pipelines (e.g., services with a test PostgreSQL container or multi-language repos), invoke `runPlaywrightE2e` directly without hardcoding any Playwright Docker tag:
+
+```groovy
+stage('End-to-end tests') {
+    steps {
+        runPlaywrightE2e(
+            workingDir: 'ui',
+            dockerArgs: '--network myapp-ci',
+            env: [
+                NODE_ENV: 'test',
+            ],
+            command: 'npm run test:e2e',
+            archiveReports: true
+        )
+    }
+}
+```
+
+Key design choices:
+- **Single source of truth**: resolves `@playwright/test` (falling back to `playwright` / `playwright-core`) from `<workingDir>/package-lock.json` and runs `mcr.microsoft.com/playwright:v<version>-noble` automatically.
+- **Sensible CI defaults**: always adds `--ipc=host` (unless `--ipc=` is already passed), injects `CI=true` and `HOME=/tmp` (overridable via `env`), enforces a `20`-minute timeout, and optionally archives `playwright-report/**` and `test-results/**` in `finally`.
+
 <a id="pipeline-steps-reference"></a>
 ### 📚 Pipeline Steps Reference
 
 | Step | Source | Key Parameters & Behavior |
 |---|---|---|
-| `standardNodePipeline` | [`vars/standardNodePipeline.groovy`](vars/standardNodePipeline.groovy) | `image` (`node:26`), `dockerArgs`, `workingDir` (`.`), `useGithubPackages` (`true`), `check` (`true`), `typecheck` (`false`), `unitTests` (`true`), `build` (`true`), `e2e` (`false`), `dockerImage`, `dockerTarget`, `dockerDockerfile`, `dockerContext`, `dockerPushBranches` (`['master']`), `dockerUseGithubPackages`, `dockerTagLatest` (`true`), `dockerOwner` (`nlabrazi`), `dockerRegistry` (`ghcr.io`), `dockerRepoName`, `securityScan` (`false` or Map), `securityScanConfig` (`[:]`). |
+| `standardNodePipeline` | [`vars/standardNodePipeline.groovy`](vars/standardNodePipeline.groovy) | `image` (`node:26`), `dockerArgs`, `workingDir` (`.`), `useGithubPackages` (`true`), `check` (`true`), `typecheck` (`false`), `unitTests` (`true`), `build` (`true`), `e2e` (`false` or Map), `e2eConfig` (`[:]`), `dockerImage`, `dockerTarget`, `dockerDockerfile`, `dockerContext`, `dockerPushBranches` (`['master']`), `dockerUseGithubPackages`, `dockerTagLatest` (`true`), `dockerOwner` (`nlabrazi`), `dockerRegistry` (`ghcr.io`), `dockerRepoName`, `securityScan` (`false` or Map), `securityScanConfig` (`[:]`). |
+| `runPlaywrightE2e` | [`vars/runPlaywrightE2e.groovy`](vars/runPlaywrightE2e.groovy) | `workingDir` (`.`), `image` (auto-resolved from `package-lock.json`), `imageRepository` (`mcr.microsoft.com/playwright`), `imageSuffix` (`noble`), `dockerArgs` (`''`, auto-appends `--ipc=host`), `command` (`npm run test:e2e`), `env` (`[:]`, defaults `CI=true`, `HOME=/tmp`), `timeoutMinutes` (`20`), `archiveReports` (`false`), `reportArtifacts` (`''`). |
 | `securityScan` | [`vars/securityScan.groovy`](vars/securityScan.groovy) | `workingDir` (`.`), `reportDir` (`.security-reports`), `gitleaks` (`true`), `trivy` (`true`), `trivyImage` (`''`), `trivyImages` (`[]`), `semgrep` (`true`), `skipOnRenovate` (`true`), `failOnFindings` (`false`), `failOnSecrets` (`true`), `archiveReports` (`true`), `cleanupReportDir` (`true`), `scannerTimeoutMinutes` (`10`), `gitleaksDockerImage` (`zricethezav/gitleaks:v8.30.1`), `trivyDockerImage` (`aquasec/trivy:0.76.2`), `semgrepDockerImage` (`semgrep/semgrep:1.187.0`), `gitleaksConfig` (`''`), `trivySeverity` (`HIGH,CRITICAL`), `trivyFsScanners` (`vuln,misconfig` when Gitleaks is enabled, else `vuln,misconfig,secret`), `trivyImageScanners` (`vuln,secret`), `trivyIgnoreUnfixed` (`false`), `trivySkipDirs`, `trivyCacheDir`, `dockerSocketGid`, `semgrepConfigs` (`['p/owasp-top-ten', 'p/typescript', 'p/dockerfile']`), `semgrepExcludes`, `semgrepMemoryLimit` (`2g`). Runs pinned containers sequentially, normalizes findings into `security-summary.json` with stable repo-relative/image-normalized SHA-256 fingerprints, prints a console table, archives JSON reports, and cleans up `reportDir` from the workspace afterwards. |
 | `dockerBuildAndPush` | [`vars/dockerBuildAndPush.groovy`](vars/dockerBuildAndPush.groovy) | `imageName` *(required)*, `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `owner` (`nlabrazi`), `registry` (`ghcr.io`), `repoName`, `useGithubPackages` (`true`), `pushBranches` (`['master']`), `push` *(override)*, `tagLatest` (`true`), `cleanupLocalShaTag` (`true`), `tags` (`[]`), `buildArgs` (`[:]`), `secretId` (`npmrc`), `credentialsId` / `ghcrCredentialsId` (`github-packages-publish`). Namespaces helper env vars under `NABSTER_DOCKER_*` to prevent collisions with Docker's reserved `DOCKER_CONTEXT` variable and guards optional vars under `set -u`. |
 | `dockerBuildWithPackages` | [`vars/dockerBuildWithPackages.groovy`](vars/dockerBuildWithPackages.groovy) | `image` *(required)*, `target`, `dockerfile` (`Dockerfile`), `context` (`.`), `secretId` (`npmrc`), `credentialsId` (`github-packages-publish`), `scope` (`@nlabrazi`), `registryHost` (`npm.pkg.github.com`). Builds locally with BuildKit and ephemeral `umask 077` `.npmrc` secret mount. |
