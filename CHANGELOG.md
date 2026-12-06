@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.7.0] - 2026-12-06
+
 ### Added
 
 - Add `runPlaywrightE2e` shared step that resolves `@playwright/test` from `package-lock.json` and runs E2E tests inside the matching `mcr.microsoft.com/playwright:v<version>-noble` container without hardcoding Playwright versions in consumer `Jenkinsfile`s
