@@ -22,6 +22,14 @@ def call(Map config = [:]) {
   def npmRegistryHost = (config.npmRegistryHost ?: 'npm.pkg.github.com').toString().trim()
   def tagLatest = config.containsKey('tagLatest') ? (config.tagLatest as boolean) : true
   def cleanupLocalShaTag = config.containsKey('cleanupLocalShaTag') ? (config.cleanupLocalShaTag as boolean) : true
+  def pushRetries = config.containsKey('pushRetries') ? (config.pushRetries as int) : 3
+  def pushRetryDelaySeconds = config.containsKey('pushRetryDelaySeconds') ? (config.pushRetryDelaySeconds as int) : 5
+  if (pushRetries < 1 || pushRetries > 5) {
+    error "dockerBuildAndPush received an invalid pushRetries: '${pushRetries}' (expected 1..5)."
+  }
+  if (pushRetryDelaySeconds < 0 || pushRetryDelaySeconds > 60) {
+    error "dockerBuildAndPush received an invalid pushRetryDelaySeconds: '${pushRetryDelaySeconds}' (expected 0..60)."
+  }
 
   def pushBranches = []
   def rawPushBranches = (config.pushBranches instanceof List) ? config.pushBranches : ['master']
@@ -116,6 +124,8 @@ def call(Map config = [:]) {
     "NABSTER_DOCKER_CREATED_AT=${createdAt}",
     "NABSTER_DOCKER_TAGS_LIST=${imageTags.join('\n')}",
     "NABSTER_DOCKER_BUILD_ARGS_LIST=${serializedBuildArgsList.join('\n')}",
+    "NABSTER_DOCKER_PUSH_RETRIES=${pushRetries}",
+    "NABSTER_DOCKER_PUSH_RETRY_DELAY=${pushRetryDelaySeconds}",
   ]
 
   def creds = []
@@ -206,8 +216,23 @@ def call(Map config = [:]) {
 
       while IFS= read -r tag; do
         if [ -n "$tag" ]; then
-          echo "🚀 Pushing ${tag}..."
-          docker push "$tag"
+          MAX_ATTEMPTS="${NABSTER_DOCKER_PUSH_RETRIES:-3}"
+          BASE_DELAY="${NABSTER_DOCKER_PUSH_RETRY_DELAY:-5}"
+          ATTEMPT=1
+          while true; do
+            echo "🚀 Pushing ${tag} (attempt ${ATTEMPT}/${MAX_ATTEMPTS})..."
+            if docker push "$tag"; then
+              break
+            fi
+            if [ "$ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+              echo "❌ Failed to push ${tag} after ${MAX_ATTEMPTS} attempt(s)." >&2
+              exit 1
+            fi
+            SLEEP_SECS=$((BASE_DELAY * ATTEMPT))
+            echo "⚠️ docker push failed for ${tag}, retrying in ${SLEEP_SECS}s..." >&2
+            sleep "$SLEEP_SECS"
+            ATTEMPT=$((ATTEMPT + 1))
+          done
         fi
       done <<< "${NABSTER_DOCKER_TAGS_LIST:-}"
 

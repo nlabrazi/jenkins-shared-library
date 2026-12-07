@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Add automatic `3×` retry with linear backoff on `docker push` in `dockerBuildAndPush` (`pushRetries`, `pushRetryDelaySeconds`) to mitigate transient GHCR `unknown blob` errors
+
 ## [v0.7.0] - 2026-12-06
 
 ### Added
