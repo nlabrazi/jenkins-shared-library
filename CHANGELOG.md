@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add Renovate `customManagers` regex rules in `renovate.json` to track pinned `gitleaks`, `trivy`, and `semgrep` Docker image versions in `vars/securityScan.groovy`
+
 ### Fixed
 
 - Add automatic `3×` retry with linear backoff on `docker push` in `dockerBuildAndPush` (`pushRetries`, `pushRetryDelaySeconds`) to mitigate transient GHCR `unknown blob` errors
