@@ -1,4 +1,15 @@
 {
 	"$schema": "https://docs.renovatebot.com/renovate-schema.json",
-	"extends": ["github>nlabrazi/dev-platform//configs/renovate/base"]
+	"extends": ["github>nlabrazi/dev-platform//configs/renovate/base"],
+	"customManagers": [
+		{
+			"customType": "regex",
+			"description": "Track pinned Gitleaks, Trivy, and Semgrep Docker images in vars/securityScan.groovy",
+			"managerFilePatterns": ["/^vars\\/securityScan\\.groovy$/"],
+			"matchStrings": [
+				"(?:gitleaks|trivy|semgrep)DockerImage\\s*\\?:\\s*'(?<depName>[a-z0-9./_-]+):(?<currentValue>v?\\d+\\.\\d+\\.\\d+)'"
+			],
+			"datasourceTemplate": "docker"
+		}
+	]
 }
