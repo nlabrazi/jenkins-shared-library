@@ -26,7 +26,7 @@ def call(Map config = [:]) {
     : 10
 
   def gitleaksDockerImage = (config.gitleaksDockerImage ?: 'zricethezav/gitleaks:v8.30.1').toString().trim()
-  def trivyDockerImage = (config.trivyDockerImage ?: 'aquasec/trivy:0.76.2').toString().trim()
+  def trivyDockerImage = (config.trivyDockerImage ?: 'aquasec/trivy:0.77.0').toString().trim()
   def semgrepDockerImage = (config.semgrepDockerImage ?: 'semgrep/semgrep:1.187.0').toString().trim()
 
   def gitleaksConfig = (config.gitleaksConfig ?: '').toString().trim()
