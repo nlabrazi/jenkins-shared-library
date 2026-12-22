@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Add `flock`-based multi-slot concurrency cap in `runPlaywrightE2e` (`maxConcurrent: 2` by default, `lockDir` under `${JENKINS_HOME}/locks/playwright-e2e`) to prevent VPS CPU saturation during parallel CI / Renovate waves
+- Configure automatic weekly Jenkins artifact pruning in `standardNodePipeline` via `buildDiscarder(logRotator(artifactDaysToKeepStr: '7', artifactNumToKeepStr: '10'))` (configurable via `artifactDaysToKeep` / `artifactNumToKeep`)
+
+### Changed
+
+- Default `runPlaywrightE2e` to `archiveReports: 'onFailure'` (also accepting `'always'`/`true` or `'never'`/`false`) and clean up `playwright-report` and `test-results` from the workspace (`cleanupReports: true`) before and after execution
+
+## [v0.7.1] - 2026-12-22
+
 ### Changed
 
 - Upgrade default pinned Trivy scanner image in `securityScan` from `aquasec/trivy:0.76.2` to `aquasec/trivy:0.77.0` (aligned with `vps-infra` weekly security watch)
