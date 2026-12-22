@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgrade default pinned Trivy scanner image in `securityScan` from `aquasec/trivy:0.76.2` to `aquasec/trivy:0.77.0` (aligned with `vps-infra` weekly security watch)
+
 ### Added
 
 - Add Renovate `customManagers` regex rules in `renovate.json` to track pinned `gitleaks`, `trivy`, and `semgrep` Docker image versions in `vars/securityScan.groovy`
