@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.8.0] - 2026-12-22
+
 ### Added
 
 - Add `flock`-based multi-slot concurrency cap in `runPlaywrightE2e` (`maxConcurrent: 2` by default, `lockDir` under `${JENKINS_HOME}/locks/playwright-e2e`) to prevent VPS CPU saturation during parallel CI / Renovate waves
