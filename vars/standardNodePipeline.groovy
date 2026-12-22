@@ -51,6 +51,19 @@ def call(Map config = [:]) {
     }
   }
 
+  def artifactDaysToKeep = config.containsKey('artifactDaysToKeep')
+    ? (config.artifactDaysToKeep == null ? '' : config.artifactDaysToKeep.toString().trim())
+    : '7'
+  def artifactNumToKeep = config.containsKey('artifactNumToKeep')
+    ? (config.artifactNumToKeep == null ? '' : config.artifactNumToKeep.toString().trim())
+    : '10'
+  if (artifactDaysToKeep && !(artifactDaysToKeep ==~ /^[1-9][0-9]*$/)) {
+    error "standardNodePipeline received an invalid artifactDaysToKeep: '${artifactDaysToKeep}'."
+  }
+  if (artifactNumToKeep && !(artifactNumToKeep ==~ /^[1-9][0-9]*$/)) {
+    error "standardNodePipeline received an invalid artifactNumToKeep: '${artifactNumToKeep}'."
+  }
+
   def builtDockerShaTag = ''
 
   pipeline {
@@ -59,6 +72,10 @@ def call(Map config = [:]) {
     options {
       timestamps()
       disableConcurrentBuilds()
+      buildDiscarder(logRotator(
+        artifactDaysToKeepStr: artifactDaysToKeep,
+        artifactNumToKeepStr: artifactNumToKeep
+      ))
     }
 
     stages {

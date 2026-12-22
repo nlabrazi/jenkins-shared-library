@@ -13,11 +13,19 @@ def call(Map config = [:]) {
   def timeoutMinutes = config.containsKey('timeoutMinutes')
     ? (config.timeoutMinutes as int)
     : 20
-  def archiveReports = config.containsKey('archiveReports')
-    ? (config.archiveReports as boolean)
-    : false
+  def maxConcurrent = config.containsKey('maxConcurrent')
+    ? (config.maxConcurrent as int)
+    : 2
+  def lockDir = (config.lockDir ?: '').toString().trim().replaceAll('/+$', '')
   def reportArtifacts = (config.reportArtifacts ?: '').toString().trim()
-  def shouldArchive = archiveReports || (reportArtifacts != '')
+  def archiveMode = resolveArchiveMode(
+    config.containsKey('archiveReports'),
+    config.archiveReports,
+    reportArtifacts != ''
+  )
+  def cleanupReports = config.containsKey('cleanupReports')
+    ? (config.cleanupReports as boolean)
+    : true
 
   validateRelativePath('workingDir', workingDir, true)
   if (!command) {
@@ -29,6 +37,21 @@ def call(Map config = [:]) {
   if (timeoutMinutes <= 0 || timeoutMinutes > 120) {
     error "runPlaywrightE2e received an invalid timeoutMinutes: '${timeoutMinutes}' (expected 1..120)."
   }
+  if (maxConcurrent < 0 || maxConcurrent > 16) {
+    error "runPlaywrightE2e received an invalid maxConcurrent: '${maxConcurrent}' (expected 0..16)."
+  }
+  if (lockDir) {
+    validateAbsolutePath('lockDir', lockDir)
+  }
+
+  def effectiveLockDir = lockDir
+  if (!effectiveLockDir) {
+    def jenkinsHome = (env.JENKINS_HOME ?: '').toString().trim().replaceAll('/+$', '')
+    effectiveLockDir = jenkinsHome
+      ? "${jenkinsHome}/locks/playwright-e2e"
+      : '/tmp/nabster-playwright-e2e-locks'
+  }
+  validateAbsolutePath('lockDir', effectiveLockDir)
 
   def playwrightImage = explicitImage
   if (!playwrightImage) {
@@ -68,20 +91,151 @@ def call(Map config = [:]) {
   def artifactPrefix = workingDir == '.' ? '' : "${workingDir}/"
   def effectiveReportArtifacts = reportArtifacts ?: "${artifactPrefix}playwright-report/**, ${artifactPrefix}test-results/**"
 
+  def e2eFailed = false
+
   try {
     timeout(time: timeoutMinutes, unit: 'MINUTES') {
       docker.image(playwrightImage).inside(effectiveDockerArgs) {
         withEnv(envList) {
           dir(workingDir) {
-            sh command
+            withEnv([
+              "NABSTER_PW_COMMAND=${command}",
+              "NABSTER_PW_MAX_CONCURRENT=${maxConcurrent}",
+              "NABSTER_PW_LOCK_DIR=${effectiveLockDir}",
+              "NABSTER_PW_CLEANUP_REPORTS=${cleanupReports ? 'true' : 'false'}",
+            ]) {
+              sh '''#!/usr/bin/env bash
+                set -euo pipefail
+
+                PW_CMD="$NABSTER_PW_COMMAND"
+                MAX_SLOTS="$NABSTER_PW_MAX_CONCURRENT"
+                LOCK_DIR="$NABSTER_PW_LOCK_DIR"
+                CLEANUP_REPORTS="$NABSTER_PW_CLEANUP_REPORTS"
+                unset NABSTER_PW_COMMAND NABSTER_PW_MAX_CONCURRENT NABSTER_PW_LOCK_DIR NABSTER_PW_CLEANUP_REPORTS
+
+                if [ "$CLEANUP_REPORTS" = "true" ]; then
+                  rm -rf playwright-report test-results
+                fi
+
+                if [ "$MAX_SLOTS" -gt 0 ]; then
+                  if command -v flock >/dev/null 2>&1; then
+                    if ! mkdir -p "$LOCK_DIR" 2>/dev/null || [ ! -w "$LOCK_DIR" ]; then
+                      LOCK_DIR="/tmp/nabster-playwright-e2e-locks"
+                      mkdir -p "$LOCK_DIR"
+                    fi
+
+                    SLOT_ACQUIRED=""
+                    WAIT_START="$(date +%s)"
+                    LAST_LOG="$WAIT_START"
+                    WAITED=0
+
+                    cleanup_lock() {
+                      exec 9>&- 2>/dev/null || true
+                    }
+                    trap cleanup_lock EXIT
+
+                    while [ -z "$SLOT_ACQUIRED" ]; do
+                      for slot in $(seq 1 "$MAX_SLOTS"); do
+                        lock_file="${LOCK_DIR}/slot-${slot}.lock"
+                        exec 9>>"$lock_file"
+                        if flock -n -x 9; then
+                          SLOT_ACQUIRED="$slot"
+                          break
+                        fi
+                        exec 9>&-
+                      done
+
+                      if [ -z "$SLOT_ACQUIRED" ]; then
+                        now="$(date +%s)"
+                        elapsed=$((now - WAIT_START))
+                        if [ "$WAITED" -eq 0 ]; then
+                          echo "⏳ Waiting for Playwright E2E slot (max ${MAX_SLOTS} concurrent, dir=${LOCK_DIR})..."
+                          WAITED=1
+                          LAST_LOG="$now"
+                        elif [ $((now - LAST_LOG)) -ge 60 ]; then
+                          echo "⏳ Still waiting for Playwright E2E slot (${elapsed}s elapsed, max ${MAX_SLOTS} concurrent)..."
+                          LAST_LOG="$now"
+                        fi
+                        sleep 2
+                      fi
+                    done
+
+                    if [ "$WAITED" -eq 1 ]; then
+                      elapsed=$(($(date +%s) - WAIT_START))
+                      echo "🔒 Acquired Playwright E2E slot ${SLOT_ACQUIRED}/${MAX_SLOTS} after ${elapsed}s (${LOCK_DIR}/slot-${SLOT_ACQUIRED}.lock)"
+                    else
+                      echo "🔒 Acquired Playwright E2E slot ${SLOT_ACQUIRED}/${MAX_SLOTS} (${LOCK_DIR}/slot-${SLOT_ACQUIRED}.lock)"
+                    fi
+
+                    rc=0
+                    bash -e -c "$PW_CMD" 9>&- || rc=$?
+                    exit "$rc"
+                  else
+                    echo "⚠️ flock not available in container; running Playwright E2E without concurrency lock."
+                  fi
+                fi
+
+                bash -e -c "$PW_CMD"
+              '''
+            }
           }
         }
       }
     }
+  } catch (Throwable err) {
+    e2eFailed = true
+    throw err
   } finally {
-    if (shouldArchive) {
-      archiveArtifacts artifacts: effectiveReportArtifacts, allowEmptyArchive: true
+    def shouldArchiveNow = (archiveMode == 'always') || (archiveMode == 'onFailure' && e2eFailed)
+    if (shouldArchiveNow) {
+      try {
+        archiveArtifacts artifacts: effectiveReportArtifacts, allowEmptyArchive: true
+      } catch (Exception archiveErr) {
+        echo "⚠️ Failed to archive Playwright reports (fail-soft): ${archiveErr.message}"
+      }
     }
+    if (cleanupReports) {
+      try {
+        dir(workingDir) {
+          sh '''#!/usr/bin/env bash
+            set -euo pipefail
+            rm -rf playwright-report test-results
+          '''
+        }
+      } catch (Exception cleanupErr) {
+        echo "⚠️ Failed to clean up Playwright report directories (fail-soft): ${cleanupErr.message}"
+      }
+    }
+  }
+}
+
+String resolveArchiveMode(boolean hasArchiveReports, Object rawValue, boolean hasCustomArtifacts) {
+  if (!hasArchiveReports) {
+    return hasCustomArtifacts ? 'always' : 'onFailure'
+  }
+  if (rawValue instanceof Boolean) {
+    return rawValue ? 'always' : 'never'
+  }
+  def normalized = (rawValue ?: '').toString().trim().toLowerCase()
+  switch (normalized) {
+    case 'always':
+    case 'true':
+      return 'always'
+    case 'onfailure':
+    case 'on-failure':
+    case 'failure':
+      return 'onFailure'
+    case 'never':
+    case 'false':
+      return 'never'
+    default:
+      error "runPlaywrightE2e received an invalid archiveReports value: '${rawValue}' (expected 'onFailure', 'always'/'true', or 'never'/'false')."
+  }
+}
+
+void validateAbsolutePath(String name, String value) {
+  if (!value || !value.startsWith('/') || value.contains('..') || !(value ==~ /^\/[a-zA-Z0-9._\/-]+$/)) {
+    error "runPlaywrightE2e received an unsafe ${name}: '${value}'."
   }
 }
 
